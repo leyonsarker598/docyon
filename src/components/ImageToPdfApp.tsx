@@ -35,8 +35,10 @@ import { getDefaultPdfFilename, normalizePdfFilename } from "@/lib/filename";
 import { generatePdfFromImages } from "@/lib/pdf-generator";
 import { removeImageBackground } from "@/lib/background-removal";
 import {
+  importDocxAsImages,
   importPdfAsImages,
   importPptxAsImages,
+  isDocxFile,
   isPdfFile,
   isPptxFile,
 } from "@/lib/document-importer";
@@ -52,7 +54,7 @@ function triggerDownload(url: string, filename: string) {
   document.body.removeChild(link);
 }
 
-export function ImageToPdfApp() {
+export function ImageToPdfApp({ appVersion = "1.0.0" }: { appVersion?: string }) {
   const [images, setImages] = useState<SelectedImage[]>([]);
   const [filename, setFilename] = useState<string>("");
   const [apiConfigured, setApiConfigured] = useState<boolean | null>(null);
@@ -91,6 +93,8 @@ export function ImageToPdfApp() {
   const lastResultUrlRef = useRef<string | null>(null);
   const countedResultUrlRef = useRef<string | null>(null);
   const blankPageCountRef = useRef(0);
+  const lastBlankColorRef = useRef("#f6fdf9");
+  const lastBlankOrientationRef = useRef<"portrait" | "landscape">("landscape");
   const pastedCountRef = useRef(0);
   const hasRegisteredVisitorRef = useRef(false);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
@@ -275,7 +279,9 @@ export function ImageToPdfApp() {
       const accepted: SelectedImage[] = [];
       const rejectedReasons: string[] = [];
 
-      const hasDocs = files.some((f) => isPdfFile(f) || isPptxFile(f));
+      const hasDocs = files.some(
+        (f) => isPdfFile(f) || isPptxFile(f) || isDocxFile(f)
+      );
       if (hasDocs) {
         setIsImportingDocs(true);
         setImportProgressText("Preparing document…");
@@ -335,6 +341,36 @@ export function ImageToPdfApp() {
                 err instanceof Error
                   ? `Could not import "${file.name}": ${err.message}`
                   : `Could not import PPTX "${file.name}".`
+              );
+            }
+            continue;
+          }
+
+          if (isDocxFile(file)) {
+            try {
+              const renderedPages = await importDocxAsImages(
+                file,
+                ({ label }) => {
+                  setImportProgressText(label);
+                }
+              );
+              for (const pageFile of renderedPages) {
+                const objectUrl = URL.createObjectURL(pageFile);
+                accepted.push({
+                  id: createId("docxpg"),
+                  file: pageFile,
+                  objectUrl,
+                  name: pageFile.name,
+                  mimeType: "image/png",
+                  size: pageFile.size,
+                  source: "upload",
+                });
+              }
+            } catch (err) {
+              rejectedReasons.push(
+                err instanceof Error
+                  ? `Could not import "${file.name}": ${err.message}`
+                  : `Could not import DOCX "${file.name}".`
               );
             }
             continue;
@@ -809,7 +845,30 @@ export function ImageToPdfApp() {
   );
 
   const handleAddBlankPage = useCallback(
-    (afterIndex?: number, bgColor = "#ffffff"): string => {
+    (
+      afterIndex?: number,
+      bgColor?: string,
+      orientation?: "portrait" | "landscape"
+    ): string => {
+      const isStartingBlankOnly = imagesRef.current.length === 0;
+      const chosenColor = bgColor || lastBlankColorRef.current || "#f6fdf9";
+      const chosenOrientation: "portrait" | "landscape" = isStartingBlankOnly
+        ? "landscape"
+        : orientation || lastBlankOrientationRef.current || "landscape";
+
+      lastBlankColorRef.current = chosenColor;
+      lastBlankOrientationRef.current = chosenOrientation;
+
+      // Starting with a blank page only defaults the deck ratio to 16:9 (landscape)
+      if (isStartingBlankOnly) {
+        setEditSettings((prev) => ({
+          ...prev,
+          pageSize: "ratio",
+          orientation: "landscape",
+          customRatio: { width: 16, height: 9 },
+        }));
+      }
+
       blankPageCountRef.current += 1;
       const id = createId("blank");
       const name = `Blank Page ${blankPageCountRef.current}`;
@@ -821,9 +880,8 @@ export function ImageToPdfApp() {
         mimeType: "image/png",
         size: 0,
         itemType: "blank",
-        pageBgColor: bgColor,
-        pageOrientation:
-          editSettings.orientation === "landscape" ? "landscape" : "portrait",
+        pageBgColor: chosenColor,
+        pageOrientation: chosenOrientation,
         source: "blank",
       };
 
@@ -846,11 +904,12 @@ export function ImageToPdfApp() {
       });
       return id;
     },
-    [editSettings.orientation, invalidateLastResult, pushToast]
+    [invalidateLastResult, pushToast]
   );
 
   const handlePageBgColorChange = useCallback(
     (id: string, color: string) => {
+      lastBlankColorRef.current = color;
       invalidateLastResult();
       setImages((prev) =>
         prev.map((img) =>
@@ -863,6 +922,7 @@ export function ImageToPdfApp() {
 
   const handlePageOrientationChange = useCallback(
     (id: string, orientation: "portrait" | "landscape") => {
+      lastBlankOrientationRef.current = orientation;
       invalidateLastResult();
       setImages((prev) =>
         prev.map((img) =>
@@ -1220,7 +1280,7 @@ export function ImageToPdfApp() {
             <button
               type="button"
               onClick={() => handleAddBlankPage()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/90 bg-white/85 px-4 py-2 text-xs font-medium text-emerald-700 shadow-2xs backdrop-blur-xs transition-all hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-900"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white/90 px-4 py-2 text-xs font-medium text-zinc-700 shadow-2xs backdrop-blur-xs transition-all hover:border-emerald-300/80 hover:bg-emerald-50/40 hover:text-emerald-900"
             >
               <span>+ Start with a blank page</span>
             </button>
@@ -1276,16 +1336,25 @@ export function ImageToPdfApp() {
         <p className="text-[11px] text-zinc-400">
           Files are processed locally in your browser — uploads never leave your device.
         </p>
-        <p className="mt-1.5">
-          &copy; 2026; Created and All Rights Are Reserved By{" "}
-          <a
-            href="https://sites.google.com/view/leyonsarker"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-semibold text-emerald-700 underline decoration-emerald-300 underline-offset-2 transition-colors hover:text-teal-600 hover:decoration-teal-400"
-          >
-            Leyon Sarker
-          </a>
+        <p className="mt-1.5 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+          <span className="font-medium text-zinc-700">DocYon</span>
+          <span className="rounded bg-zinc-200/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-zinc-600">
+            v{appVersion}
+          </span>
+          <span aria-hidden="true" className="text-zinc-300">
+            &middot;
+          </span>
+          <span>
+            &copy; 2026; Created and All Rights Are Reserved By{" "}
+            <a
+              href="https://sites.google.com/view/leyonsarker"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-emerald-700 underline decoration-emerald-300/80 underline-offset-2 transition-colors hover:text-teal-700 hover:decoration-teal-400"
+            >
+              Leyon Sarker
+            </a>
+          </span>
         </p>
       </footer>
 
@@ -1296,6 +1365,7 @@ export function ImageToPdfApp() {
         annotationsByImageId={annotationsByImageId}
         onChangeAnnotations={handleChangeAnnotations}
         onAddBlankPage={handleAddBlankPage}
+        onDeletePage={handleRemoveImage}
         onPageBgColorChange={handlePageBgColorChange}
         onPageOrientationChange={handlePageOrientationChange}
         onEditSettingsChange={handleEditSettingsChange}

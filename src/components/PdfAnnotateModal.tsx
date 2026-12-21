@@ -10,29 +10,46 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
+  Box,
   Check,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   ChevronDown,
   Circle,
+  Copy,
+  Crop,
   Eraser,
+  FileMinus2,
   FilePlus2,
+  FlipHorizontal2,
+  FlipVertical2,
   GripHorizontal,
   Hand,
   Highlighter,
+  ImagePlus,
   Italic,
+  Loader2,
   Maximize2,
   Minimize2,
   Minus,
   MoveUpRight,
   PenTool,
+  Pencil,
+  Plus,
   Radio,
   Redo2,
   RotateCcw,
+  RotateCw,
   Shapes,
+  Sigma,
+  SlidersHorizontal,
   Square,
+  Table2,
   Trash2,
   Type,
   Undo2,
@@ -54,18 +71,42 @@ import {
 import {
   PRESET_ANNOTATION_COLORS,
   SYMBOL_OPTIONS,
+  TEXT_BG_OPTIONS,
+  TEXT_FONT_OPTIONS,
   type AnnotationTool,
   type AnnotationsByImageId,
   type EraserMode,
+  type ImageAnnotation,
+  type ImageCropRect,
+  type MaskEraseAnnotation,
   type NormalizedPoint,
+  type Object3DAnnotation,
   type PageAnnotation,
   type PenStyle,
+  type ShapeAnnotation,
+  type Stem3DKind,
+  type SymbolAnnotation,
   type SymbolKind,
+  type TableAnnotation,
+  type TextAlign,
+  type TextAnnotation,
+  type TextFontFamily,
 } from "@/types/annotations";
 import {
+  getShapeAnnotationBox,
+  getSymbolAnnotationBox,
+  getTextFontCss,
   hitTestAnnotation,
+  measureTextAnnotationBox,
   renderAnnotationsToCanvas,
 } from "@/lib/annotation-renderer";
+import { removeImageBackground } from "@/lib/background-removal";
+import {
+  LATEX_SNIPPETS,
+  renderLatexToSvgDataUrl,
+} from "@/lib/latex-renderer";
+import { STEM_3D_OPTIONS } from "@/lib/stem-3d-renderer";
+import { Stem3DRotateModal } from "./Stem3DRotateModal";
 import { cn, createId } from "@/lib/utils";
 
 interface PdfAnnotateModalProps {
@@ -74,7 +115,12 @@ interface PdfAnnotateModalProps {
   editSettings: PdfEditSettings;
   annotationsByImageId: AnnotationsByImageId;
   onChangeAnnotations: (imageId: string, next: PageAnnotation[]) => void;
-  onAddBlankPage: (afterIndex?: number, bgColor?: string) => string;
+  onAddBlankPage: (
+    afterIndex?: number,
+    bgColor?: string,
+    orientation?: "portrait" | "landscape"
+  ) => string;
+  onDeletePage: (id: string) => void;
   onPageBgColorChange: (id: string, color: string) => void;
   onPageOrientationChange: (id: string, orientation: "portrait" | "landscape") => void;
   onEditSettingsChange: (patch: Partial<PdfEditSettings>) => void;
@@ -95,6 +141,7 @@ export function PdfAnnotateModal({
   annotationsByImageId,
   onChangeAnnotations,
   onAddBlankPage,
+  onDeletePage,
   onPageBgColorChange,
   onPageOrientationChange,
   onEditSettingsChange,
@@ -103,9 +150,11 @@ export function PdfAnnotateModal({
   const [mounted, setMounted] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
   const [pageJumpValue, setPageJumpValue] = useState("1");
+  const [confirmDeletePage, setConfirmDeletePage] = useState(false);
 
   useEffect(() => {
     setPageJumpValue(String(pageIndex + 1));
+    setConfirmDeletePage(false);
   }, [pageIndex]);
 
   const commitPageJump = (raw: string) => {
@@ -130,6 +179,52 @@ export function PdfAnnotateModal({
   const [shapeFilled, setShapeFilled] = useState<boolean>(false);
   const [textBold, setTextBold] = useState<boolean>(true);
   const [textItalic, setTextItalic] = useState<boolean>(false);
+  const [textAlign, setTextAlign] = useState<TextAlign>("left");
+  const [textFontFamily, setTextFontFamily] = useState<TextFontFamily>("sans");
+  const [textBgColor, setTextBgColor] = useState<string>("");
+  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
+  const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
+  const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
+  const [selectedObject3DId, setSelectedObject3DId] = useState<string | null>(null);
+  const [rotatingObject3DId, setRotatingObject3DId] = useState<string | null>(null);
+  const [editingTableId, setEditingTableId] = useState<string | null>(null);
+  const [tableRowsInput, setTableRowsInput] = useState<number>(3);
+  const [tableColsInput, setTableColsInput] = useState<number>(3);
+  const [showAllSymbols, setShowAllSymbols] = useState<boolean>(false);
+  const [equationModal, setEquationModal] = useState<{
+    editingId?: string;
+    latex: string;
+    color: string;
+    previewUrl: string | null;
+    previewW: number;
+    previewH: number;
+    error: string | null;
+    isRendering: boolean;
+  } | null>(null);
+  const [objectEraseTargetId, setObjectEraseTargetId] = useState<string | null>(null);
+  const [objectEraseSize, setObjectEraseSize] = useState<number>(18);
+  const [showImageAdjust, setShowImageAdjust] = useState<boolean>(false);
+  const [bgRemovingImageId, setBgRemovingImageId] = useState<string | null>(null);
+  const [cropState, setCropState] = useState<{
+    id: string;
+    src: string;
+    rect: ImageCropRect;
+    naturalWidth: number;
+    naturalHeight: number;
+  } | null>(null);
+  const cropDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    startClientX: number;
+    startClientY: number;
+    origRect: ImageCropRect;
+    boxW: number;
+    boxH: number;
+  } | null>(null);
+  const cropStageRef = useRef<HTMLDivElement | null>(null);
+  const [imageRenderTick, setImageRenderTick] = useState<number>(0);
   const [selectedSymbol, setSelectedSymbol] = useState<SymbolKind>("check");
   const [eraserMode, setEraserMode] = useState<EraserMode>("magnetic");
   const [eraserSize, setEraserSize] = useState<number>(18);
@@ -147,6 +242,19 @@ export function PdfAnnotateModal({
   const [pendingText, setPendingText] = useState<{
     position: NormalizedPoint;
     value: string;
+    editingId?: string;
+  } | null>(null);
+  const textDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "ne" | "sw" | "se";
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origPos: NormalizedPoint;
+    origSize: number;
+    origBox: { x: number; y: number; w: number; h: number };
+    pageDisplayW: number;
+    pageDisplayH: number;
   } | null>(null);
   const [redoStacks, setRedoStacks] = useState<Record<string, PageAnnotation[]>>(
     {}
@@ -195,8 +303,80 @@ export function PdfAnnotateModal({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const shortcutActionsRef = useRef<{
+    undo: () => void;
+    redo: () => void;
+    selectTool: (nextTool: AnnotationTool) => void;
+    toggleFullscreen: () => void;
+    adjustZoom: (next: number) => void;
+    getZoom: () => number;
+  } | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const attachImageInputRef = useRef<HTMLInputElement | null>(null);
+  const imageDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origPos: NormalizedPoint;
+    origW: number;
+    origH: number;
+    natRatio: number;
+    pageDisplayW: number;
+    pageDisplayH: number;
+  } | null>(null);
+  const shapeDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origStart: NormalizedPoint;
+    origEnd: NormalizedPoint;
+    pageDisplayW: number;
+    pageDisplayH: number;
+  } | null>(null);
+  const symbolDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "ne" | "sw" | "se";
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origPos: NormalizedPoint;
+    origSize: number;
+    pageDisplayW: number;
+    pageDisplayH: number;
+  } | null>(null);
+  const objectEraseStrokeRef = useRef<{
+    targetId: string;
+    mask: MaskEraseAnnotation;
+  } | null>(null);
+  const tableDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origPos: NormalizedPoint;
+    origW: number;
+    origH: number;
+    pageDisplayW: number;
+    pageDisplayH: number;
+  } | null>(null);
+  const object3DDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origPos: NormalizedPoint;
+    origW: number;
+    origH: number;
+    pageDisplayW: number;
+    pageDisplayH: number;
+  } | null>(null);
   const isDrawingRef = useRef(false);
   const hasHighlightedOnceRef = useRef(false);
   const hasLaseredOnceRef = useRef(false);
@@ -243,8 +423,32 @@ export function PdfAnnotateModal({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (pendingText) {
+        if (cropState) {
+          setCropState(null);
+        } else if (rotatingObject3DId) {
+          setRotatingObject3DId(null);
+        } else if (equationModal) {
+          setEquationModal(null);
+        } else if (editingTableId) {
+          setEditingTableId(null);
+        } else if (showAllSymbols) {
+          setShowAllSymbols(false);
+        } else if (objectEraseTargetId) {
+          setObjectEraseTargetId(null);
+        } else if (pendingText) {
           setPendingText(null);
+        } else if (selectedTextId) {
+          setSelectedTextId(null);
+        } else if (selectedImageId) {
+          setSelectedImageId(null);
+        } else if (selectedShapeId) {
+          setSelectedShapeId(null);
+        } else if (selectedSymbolId) {
+          setSelectedSymbolId(null);
+        } else if (selectedTableId) {
+          setSelectedTableId(null);
+        } else if (selectedObject3DId) {
+          setSelectedObject3DId(null);
         } else if (isFullscreen) {
           setIsFullscreen(false);
           if (document.fullscreenElement) {
@@ -255,6 +459,56 @@ export function PdfAnnotateModal({
         }
         return;
       }
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        (selectedTextId ||
+          selectedImageId ||
+          selectedShapeId ||
+          selectedSymbolId ||
+          selectedTableId ||
+          selectedObject3DId) &&
+        !pendingText &&
+        !equationModal &&
+        !editingTableId &&
+        !rotatingObject3DId
+      ) {
+        const target = e.target as HTMLElement | null;
+        const isTyping =
+          target?.tagName === "INPUT" ||
+          target?.tagName === "TEXTAREA" ||
+          target?.isContentEditable;
+        const currImg = images[pageIndex] ?? null;
+        const activeDeleteId =
+          selectedTextId ??
+          selectedImageId ??
+          selectedShapeId ??
+          selectedSymbolId ??
+          selectedTableId ??
+          selectedObject3DId;
+        if (!isTyping && currImg && activeDeleteId) {
+          e.preventDefault();
+          const currAnns = annotationsByImageId[currImg.id] ?? [];
+          const removed = currAnns.find((a) => a.id === activeDeleteId);
+          if (removed) {
+            onChangeAnnotations(
+              currImg.id,
+              currAnns.filter((a) => a.id !== activeDeleteId)
+            );
+            setRedoStacks((prev) => ({
+              ...prev,
+              [currImg.id]: [...(prev[currImg.id] ?? []), removed],
+            }));
+          }
+          setSelectedTextId(null);
+          setSelectedImageId(null);
+          setSelectedShapeId(null);
+          setSelectedSymbolId(null);
+          setSelectedTableId(null);
+          setSelectedObject3DId(null);
+          setObjectEraseTargetId(null);
+          return;
+        }
+      }
       if (e.code === "Space" && !pendingText) {
         const target = e.target as HTMLElement | null;
         const isTyping =
@@ -264,6 +518,94 @@ export function PdfAnnotateModal({
         if (!isTyping) {
           e.preventDefault();
           setIsSpacePressed(true);
+        }
+      }
+      // Undo / Redo & single-key tool/navigation shortcuts (skip when typing)
+      const target = e.target as HTMLElement | null;
+      const isTypingNow =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable;
+      if (!isTypingNow && !cropState && !equationModal && !editingTableId && !rotatingObject3DId && shortcutActionsRef.current) {
+        const mod = e.ctrlKey || e.metaKey;
+        const key = e.key.toLowerCase();
+
+        // Undo / Redo
+        if (mod && key === "z") {
+          e.preventDefault();
+          if (e.shiftKey) {
+            shortcutActionsRef.current.redo();
+          } else {
+            shortcutActionsRef.current.undo();
+          }
+          return;
+        }
+        if (mod && key === "y") {
+          e.preventDefault();
+          shortcutActionsRef.current.redo();
+          return;
+        }
+
+        // Single-key shortcuts (only when no Ctrl/Cmd/Alt modifier)
+        if (!mod && !e.altKey && !pendingText) {
+          const toolShortcutMap: Record<string, AnnotationTool> = {
+            v: "pan",
+            h: "pan",
+            l: "laser",
+            p: "pen",
+            b: "pen",
+            m: "highlighter",
+            t: "text",
+            i: "image",
+            g: "table",
+            d: "object3d",
+            r: "rect",
+            o: "ellipse",
+            c: "ellipse",
+            n: "line",
+            a: "arrow",
+            s: "symbol",
+            e: "eraser",
+          };
+          if (key in toolShortcutMap) {
+            e.preventDefault();
+            shortcutActionsRef.current.selectTool(toolShortcutMap[key]);
+            return;
+          }
+          if (key === "f") {
+            e.preventDefault();
+            shortcutActionsRef.current.toggleFullscreen();
+            return;
+          }
+          if (key === "+" || key === "=") {
+            e.preventDefault();
+            shortcutActionsRef.current.adjustZoom(
+              shortcutActionsRef.current.getZoom() + 0.25
+            );
+            return;
+          }
+          if (key === "-") {
+            e.preventDefault();
+            shortcutActionsRef.current.adjustZoom(
+              shortcutActionsRef.current.getZoom() - 0.25
+            );
+            return;
+          }
+          if (key === "0") {
+            e.preventDefault();
+            shortcutActionsRef.current.adjustZoom(1);
+            return;
+          }
+          if (key === "[") {
+            e.preventDefault();
+            setPageIndex((curr) => Math.max(0, curr - 1));
+            return;
+          }
+          if (key === "]") {
+            e.preventDefault();
+            setPageIndex((curr) => Math.min(images.length - 1, curr + 1));
+            return;
+          }
         }
       }
       // Slide presentation arrow key navigation in Full-Screen Mode
@@ -307,7 +649,28 @@ export function PdfAnnotateModal({
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleBlur);
     };
-  }, [onClose, open, pendingText]);
+  }, [
+    annotationsByImageId,
+    cropState,
+    editingTableId,
+    equationModal,
+    images,
+    isFullscreen,
+    objectEraseTargetId,
+    onChangeAnnotations,
+    onClose,
+    open,
+    pageIndex,
+    pendingText,
+    rotatingObject3DId,
+    selectedImageId,
+    selectedObject3DId,
+    selectedShapeId,
+    selectedSymbolId,
+    selectedTableId,
+    selectedTextId,
+    showAllSymbols,
+  ]);
 
   // Ctrl/Cmd + mouse wheel zoom (non-passive so browser page zoom is prevented)
   useEffect(() => {
@@ -585,13 +948,75 @@ export function PdfAnnotateModal({
     };
   }, [currentImage, currentSrc, editSettings, measuredDims, stageSize, zoom]);
 
+  // Compute generous surrounding workspace bleed so dragged/extended items remain fully visible outside page edges while editing
+  const getCanvasBleed = (l: { displayW: number; displayH: number }) => ({
+    x: Math.min(560, Math.max(320, Math.round(l.displayW * 0.55))),
+    y: Math.min(420, Math.max(240, Math.round(l.displayH * 0.45))),
+  });
+
+  const isBoxOutsidePage = (x: number, y: number, w: number, h: number) =>
+    x + w <= 0 || x >= 1 || y + h <= 0 || y >= 1;
+
+  const removeAnnotationIfOutsidePage = (id: string) => {
+    if (!currentImage || !layout) return;
+    const ann = currentAnnotations.find((a) => a.id === id);
+    if (!ann) return;
+
+    let box: { x: number; y: number; w: number; h: number } | null = null;
+    if (ann.kind === "image" || ann.kind === "table" || ann.kind === "object3d") {
+      box = { x: ann.position.x, y: ann.position.y, w: ann.width, h: ann.height };
+    } else if (ann.kind === "text") {
+      box = measureTextAnnotationBox(ann, layout.fit.pageWidth, layout.fit.pageHeight);
+    } else if (
+      ann.kind === "rect" ||
+      ann.kind === "ellipse" ||
+      ann.kind === "line" ||
+      ann.kind === "arrow"
+    ) {
+      box = getShapeAnnotationBox(ann);
+    } else if (ann.kind === "symbol") {
+      box = getSymbolAnnotationBox(ann, layout.fit.pageWidth, layout.fit.pageHeight);
+    }
+
+    if (box && isBoxOutsidePage(box.x, box.y, box.w, box.h)) {
+      onChangeAnnotations(
+        currentImage.id,
+        currentAnnotations.filter((a) => a.id !== id)
+      );
+      setRedoStacks((prev) => ({
+        ...prev,
+        [currentImage.id]: [...(prev[currentImage.id] ?? []), ann],
+      }));
+      if (selectedImageId === id) {
+        setSelectedImageId(null);
+        setShowImageAdjust(false);
+      }
+      if (selectedTextId === id) setSelectedTextId(null);
+      if (selectedTableId === id) setSelectedTableId(null);
+      if (selectedObject3DId === id) {
+        setSelectedObject3DId(null);
+        setRotatingObject3DId(null);
+      }
+      if (selectedShapeId === id) setSelectedShapeId(null);
+      if (selectedSymbolId === id) setSelectedSymbolId(null);
+      setObjectEraseTargetId((curr) => (curr === id ? null : curr));
+    }
+  };
+
   // Redraw overlay canvas whenever annotations, draft, or page dimensions change
+  // Uses a generous workspace bleed around the page so items dragged partially outside
+  // remain fully visible during editing while PDF export strictly clips to [0..1].
   useEffect(() => {
     if (!open || !layout || !canvasRef.current) return;
     const canvas = canvasRef.current;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetW = Math.round(layout.displayW * dpr);
-    const targetH = Math.round(layout.displayH * dpr);
+    const bleed = getCanvasBleed(layout);
+    const pageW = Math.round(layout.displayW * dpr);
+    const pageH = Math.round(layout.displayH * dpr);
+    const offX = Math.round(bleed.x * dpr);
+    const offY = Math.round(bleed.y * dpr);
+    const targetW = pageW + offX * 2;
+    const targetH = pageH + offY * 2;
 
     if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
@@ -600,20 +1025,27 @@ export function PdfAnnotateModal({
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, targetW, targetH);
+    ctx.setTransform(1, 0, 0, 1, offX, offY);
+
+    const baseAnnotations = pendingText?.editingId
+      ? currentAnnotations.filter((a) => a.id !== pendingText.editingId)
+      : currentAnnotations;
 
     const combined = draftAnnotation
-      ? [...currentAnnotations, draftAnnotation]
-      : currentAnnotations;
+      ? [...baseAnnotations, draftAnnotation]
+      : baseAnnotations;
 
     renderAnnotationsToCanvas(
       ctx,
-      targetW,
-      targetH,
+      pageW,
+      pageH,
       layout.fit.pageWidth,
-      combined
+      combined,
+      () => setImageRenderTick((t) => t + 1)
     );
-  }, [currentAnnotations, draftAnnotation, layout, open]);
+  }, [currentAnnotations, draftAnnotation, imageRenderTick, layout, open, pendingText?.editingId]);
 
   // Keep laser refs synced for animation loop
   useEffect(() => {
@@ -751,22 +1183,1459 @@ export function PdfAnnotateModal({
     };
   }, [ensureLaserLoop, open, tool]);
 
-  // Clear laser trails cleanly when switching pages
+  // Clear laser trails and selections cleanly when switching pages
   useEffect(() => {
     laserStrokesRef.current = [];
     activeLaserStrokeRef.current = null;
+    setSelectedTextId(null);
+    setSelectedImageId(null);
+    setSelectedShapeId(null);
+    setSelectedSymbolId(null);
+    setSelectedTableId(null);
+    setSelectedObject3DId(null);
+    setRotatingObject3DId(null);
+    setEditingTableId(null);
+    setObjectEraseTargetId(null);
+    setShowAllSymbols(false);
   }, [pageIndex]);
 
-  // Focus text box automatically when placing new text
+  // Live LaTeX SVG preview while editing inside the Equation modal
+  const eqLatex = equationModal?.latex ?? "";
+  const eqColor = equationModal?.color ?? "#18181b";
+  const eqOpen = Boolean(equationModal);
+  useEffect(() => {
+    if (!eqOpen) return;
+    if (!eqLatex.trim()) {
+      setEquationModal((prev) =>
+        prev
+          ? { ...prev, previewUrl: null, error: null, isRendering: false }
+          : null
+      );
+      return;
+    }
+
+    let cancelled = false;
+    setEquationModal((prev) => (prev ? { ...prev, isRendering: true, error: null } : null));
+    const timer = setTimeout(() => {
+      void renderLatexToSvgDataUrl(eqLatex, eqColor, true)
+        .then((res) => {
+          if (cancelled) return;
+          setEquationModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  previewUrl: res.dataUrl,
+                  previewW: res.width,
+                  previewH: res.height,
+                  error: null,
+                  isRendering: false,
+                }
+              : null
+          );
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setEquationModal((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  previewUrl: null,
+                  error:
+                    err instanceof Error
+                      ? err.message
+                      : "Invalid LaTeX equation.",
+                  isRendering: false,
+                }
+              : null
+          );
+        });
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [eqColor, eqLatex, eqOpen]);
+
+  // Focus text box automatically when placing or editing text
   useEffect(() => {
     if (pendingText) {
       setTimeout(() => textInputRef.current?.focus(), 0);
     }
-  }, [pendingText]);
+  }, [pendingText?.editingId, pendingText?.position.x, pendingText?.position.y]);
+
+  const updateAnnotationById = useCallback(
+    (id: string, updater: (ann: PageAnnotation) => PageAnnotation) => {
+      if (!currentImage) return;
+      onChangeAnnotations(
+        currentImage.id,
+        currentAnnotations.map((a) => (a.id === id ? updater(a) : a))
+      );
+    },
+    [currentAnnotations, currentImage, onChangeAnnotations]
+  );
+
+  const selectedTextAnn = useMemo<TextAnnotation | null>(() => {
+    if (!selectedTextId) return null;
+    const found = currentAnnotations.find(
+      (a): a is TextAnnotation => a.id === selectedTextId && a.kind === "text"
+    );
+    return found ?? null;
+  }, [currentAnnotations, selectedTextId]);
+
+  const updateSelectedText = useCallback(
+    (patch: Partial<TextAnnotation>) => {
+      if (!selectedTextId) return;
+      updateAnnotationById(selectedTextId, (ann) =>
+        ann.kind === "text" ? { ...ann, ...patch } : ann
+      );
+    },
+    [selectedTextId, updateAnnotationById]
+  );
+
+  const syncToolbarFromText = useCallback((ann: TextAnnotation) => {
+    setColor(ann.color);
+    setTextSize(Math.round(ann.size));
+    setTextBold(Boolean(ann.bold));
+    setTextItalic(Boolean(ann.italic));
+    setTextAlign(ann.align ?? "left");
+    setTextFontFamily(ann.fontFamily ?? "sans");
+    setTextBgColor(ann.bgColor ?? "");
+  }, []);
+
+  const selectedImageAnn = useMemo<ImageAnnotation | null>(() => {
+    if (!selectedImageId) return null;
+    const found = currentAnnotations.find(
+      (a): a is ImageAnnotation => a.id === selectedImageId && a.kind === "image"
+    );
+    return found ?? null;
+  }, [currentAnnotations, selectedImageId]);
+
+  const updateSelectedImage = useCallback(
+    (patch: Partial<ImageAnnotation>) => {
+      if (!selectedImageId) return;
+      updateAnnotationById(selectedImageId, (ann) =>
+        ann.kind === "image" ? { ...ann, ...patch } : ann
+      );
+    },
+    [selectedImageId, updateAnnotationById]
+  );
+
+  const attachImageFiles = useCallback(
+    async (files: File[]) => {
+      const imgFile = files.filter((f) => f.type.startsWith("image/"));
+      if (imgFile.length === 0 || !currentImage || !layout) return;
+
+      const pageW = Math.max(1, layout.fit.pageWidth);
+      const pageH = Math.max(1, layout.fit.pageHeight);
+      const newAnns: ImageAnnotation[] = [];
+
+      for (let idx = 0; idx < imgFile.length; idx++) {
+        const file = imgFile[idx];
+        const src = URL.createObjectURL(file);
+        const dims = await new Promise<{ w: number; h: number }>((resolve) => {
+          const probe = new window.Image();
+          probe.onload = () =>
+            resolve({
+              w: Math.max(1, probe.naturalWidth),
+              h: Math.max(1, probe.naturalHeight),
+            });
+          probe.onerror = () => resolve({ w: 400, h: 300 });
+          probe.src = src;
+        });
+
+        const natRatio = dims.w / dims.h;
+        // Start comfortably at ~36% of page width (capped at 60% of page height)
+        let normW = 0.36;
+        let normH = (normW * pageW) / natRatio / pageH;
+        if (normH > 0.6) {
+          normH = 0.6;
+          normW = (normH * pageH * natRatio) / pageW;
+        }
+        normW = Math.max(0.08, Math.min(0.9, normW));
+        normH = Math.max(0.08, Math.min(0.9, normH));
+
+        const offset = idx * 0.03;
+        newAnns.push({
+          id: createId("img"),
+          kind: "image",
+          position: {
+            x: Math.max(0, Math.min(1 - normW, (1 - normW) / 2 + offset)),
+            y: Math.max(0, Math.min(1 - normH, (1 - normH) / 2 + offset)),
+          },
+          width: normW,
+          height: normH,
+          src,
+          naturalWidth: dims.w,
+          naturalHeight: dims.h,
+          name: file.name || "Attached image",
+          opacity: 1,
+        });
+      }
+
+      if (newAnns.length > 0) {
+        setPendingText(null);
+        setSelectedTextId(null);
+        setTool("image");
+        onChangeAnnotations(currentImage.id, [...currentAnnotations, ...newAnns]);
+        setRedoStacks((prev) => ({ ...prev, [currentImage.id]: [] }));
+        setSelectedImageId(newAnns[newAnns.length - 1].id);
+      }
+    },
+    [currentAnnotations, currentImage, layout, onChangeAnnotations]
+  );
+
+  // Universal Ctrl+V / Cmd+V paste: automatically pastes copied images OR text
+  // onto the current page regardless of which tool is active
+  // (uses capture phase so the main app does NOT also add pasted images as new PDF pages)
+  useEffect(() => {
+    if (!open) return;
+
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable;
+      if (isTyping || cropState) return;
+
+      const clipboardData = e.clipboardData;
+      if (!clipboardData) return;
+
+      const pastedImages: File[] = [];
+      const items = clipboardData.items;
+      if (items && items.length > 0) {
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          if (item.kind === "file" && item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (file) pastedImages.push(file);
+          }
+        }
+      } else if (clipboardData.files && clipboardData.files.length > 0) {
+        for (let i = 0; i < clipboardData.files.length; i++) {
+          const file = clipboardData.files[i];
+          if (file.type.startsWith("image/")) {
+            pastedImages.push(file);
+          }
+        }
+      }
+
+      if (pastedImages.length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        void attachImageFiles(pastedImages);
+        return;
+      }
+
+      // Also paste plain text directly onto the current page without selecting Text tool
+      const pastedText = clipboardData.getData("text/plain");
+      if (pastedText && pastedText.trim().length > 0 && currentImage && layout) {
+        e.preventDefault();
+        e.stopPropagation();
+
+        const newId = createId("txt");
+        const cleanText = pastedText.replace(/\r\n/g, "\n");
+        const textAnn: TextAnnotation = {
+          id: newId,
+          kind: "text",
+          position: { x: 0.12, y: 0.12 },
+          text: cleanText,
+          color,
+          size: textSize,
+          bold: textBold,
+          italic: textItalic,
+          align: textAlign,
+          fontFamily: textFontFamily,
+          bgColor: textBgColor || undefined,
+        };
+        const box = measureTextAnnotationBox(
+          textAnn,
+          layout.fit.pageWidth,
+          layout.fit.pageHeight
+        );
+        textAnn.position = {
+          x: Math.max(0.02, Math.min(0.95 - Math.min(0.85, box.w), (1 - box.w) / 2)),
+          y: Math.max(0.02, Math.min(0.95 - Math.min(0.85, box.h), (1 - box.h) / 2)),
+        };
+
+        setPendingText(null);
+        setSelectedImageId(null);
+        setShowImageAdjust(false);
+        setTool("text");
+        onChangeAnnotations(currentImage.id, [...currentAnnotations, textAnn]);
+        setRedoStacks((prev) => ({ ...prev, [currentImage.id]: [] }));
+        setSelectedTextId(newId);
+      }
+    };
+
+    window.addEventListener("paste", handlePaste, true);
+    return () => window.removeEventListener("paste", handlePaste, true);
+  }, [
+    attachImageFiles,
+    color,
+    cropState,
+    currentAnnotations,
+    currentImage,
+    layout,
+    onChangeAnnotations,
+    open,
+    textAlign,
+    textBgColor,
+    textBold,
+    textFontFamily,
+    textItalic,
+    textSize,
+  ]);
+
+  const handleDuplicateSelectedImage = () => {
+    if (!selectedImageAnn || !currentImage) return;
+    const newId = createId("img");
+    const dup: ImageAnnotation = {
+      ...selectedImageAnn,
+      id: newId,
+      position: {
+        x: Math.min(Math.max(0, 1 - selectedImageAnn.width), selectedImageAnn.position.x + 0.03),
+        y: Math.min(Math.max(0, 1 - selectedImageAnn.height), selectedImageAnn.position.y + 0.03),
+      },
+    };
+    commitAnnotation(dup);
+    setSelectedImageId(newId);
+  };
+
+  const handleDeleteSelectedImage = () => {
+    if (!selectedImageAnn || !currentImage) return;
+    onChangeAnnotations(
+      currentImage.id,
+      currentAnnotations.filter((a) => a.id !== selectedImageAnn.id)
+    );
+    setRedoStacks((prev) => ({
+      ...prev,
+      [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedImageAnn],
+    }));
+    setSelectedImageId(null);
+    setShowImageAdjust(false);
+  };
+
+  const handleRotateSelectedImage = () => {
+    if (!selectedImageAnn || !layout) return;
+    const prevRot = selectedImageAnn.rotation ?? 0;
+    const nextRot = ((prevRot + 90) % 360) as 0 | 90 | 180 | 270;
+    const pageW = Math.max(1, layout.fit.pageWidth);
+    const pageH = Math.max(1, layout.fit.pageHeight);
+    // Swap visual width & height in PDF points around the same center
+    const curWPt = selectedImageAnn.width * pageW;
+    const curHPt = selectedImageAnn.height * pageH;
+    const cx = selectedImageAnn.position.x + selectedImageAnn.width / 2;
+    const cy = selectedImageAnn.position.y + selectedImageAnn.height / 2;
+    let nextW = Math.max(0.03, Math.min(0.98, curHPt / pageW));
+    let nextH = Math.max(0.03, Math.min(0.98, curWPt / pageH));
+    // Scale down proportionally if exceeding page bounds
+    const scale = Math.min(1, 0.96 / nextW, 0.96 / nextH);
+    nextW *= scale;
+    nextH *= scale;
+    const nextX = Math.max(0, Math.min(1 - nextW, cx - nextW / 2));
+    const nextY = Math.max(0, Math.min(1 - nextH, cy - nextH / 2));
+    updateSelectedImage({
+      rotation: nextRot,
+      position: { x: nextX, y: nextY },
+      width: nextW,
+      height: nextH,
+    });
+  };
+
+  const handleResetSelectedImageEdits = () => {
+    if (!selectedImageAnn) return;
+    updateSelectedImage({
+      opacity: 1,
+      brightness: 100,
+      contrast: 100,
+      grayscale: false,
+      borderRadius: 0,
+      borderWidth: 0,
+      borderColor: "#18181b",
+      shadow: false,
+      flipX: false,
+      flipY: false,
+    });
+  };
+
+  const handleResetSelectedImageRatio = () => {
+    if (!selectedImageAnn || !layout) return;
+    const natW = selectedImageAnn.naturalWidth;
+    const natH = selectedImageAnn.naturalHeight;
+    if (!natW || !natH) return;
+    const pageW = Math.max(1, layout.fit.pageWidth);
+    const pageH = Math.max(1, layout.fit.pageHeight);
+    const crop = selectedImageAnn.crop;
+    const effW = crop ? natW * crop.w : natW;
+    const effH = crop ? natH * crop.h : natH;
+    const isSwapped =
+      selectedImageAnn.rotation === 90 || selectedImageAnn.rotation === 270;
+    const natRatio = isSwapped ? effH / effW : effW / effH;
+    const nextH = Math.max(
+      0.03,
+      Math.min(1 - selectedImageAnn.position.y, (selectedImageAnn.width * pageW) / natRatio / pageH)
+    );
+    updateSelectedImage({ height: nextH });
+  };
+
+  const handleToggleSelectedImageBgRemoved = async () => {
+    if (!selectedImageAnn || bgRemovingImageId) return;
+
+    // Instant restore to original
+    if (selectedImageAnn.bgRemoved && selectedImageAnn.originalSrc) {
+      updateSelectedImage({
+        src: selectedImageAnn.originalSrc,
+        bgRemoved: false,
+      });
+      return;
+    }
+
+    // Instant re-apply if cached
+    if (selectedImageAnn.bgRemovedSrc) {
+      updateSelectedImage({
+        originalSrc: selectedImageAnn.originalSrc ?? selectedImageAnn.src,
+        src: selectedImageAnn.bgRemovedSrc,
+        bgRemoved: true,
+      });
+      return;
+    }
+
+    const targetId = selectedImageAnn.id;
+    const originalSrc = selectedImageAnn.originalSrc ?? selectedImageAnn.src;
+    setBgRemovingImageId(targetId);
+    try {
+      const response = await fetch(originalSrc);
+      const blob = await response.blob();
+      const inputFile = new File(
+        [blob],
+        selectedImageAnn.name || "attached-image.png",
+        { type: blob.type || "image/png" }
+      );
+      const resultFile = await removeImageBackground(inputFile);
+      const bgRemovedSrc = URL.createObjectURL(resultFile);
+      updateAnnotationById(targetId, (ann) =>
+        ann.kind === "image"
+          ? {
+              ...ann,
+              originalSrc,
+              bgRemovedSrc,
+              src: bgRemovedSrc,
+              bgRemoved: true,
+            }
+          : ann
+      );
+      setImageRenderTick((t) => t + 1);
+    } catch {
+      // Fail gracefully without crashing the annotator
+    } finally {
+      setBgRemovingImageId((curr) => (curr === targetId ? null : curr));
+    }
+  };
+
+  const handleOpenCropModal = () => {
+    if (!selectedImageAnn) return;
+    setCropState({
+      id: selectedImageAnn.id,
+      src: selectedImageAnn.src,
+      rect: selectedImageAnn.crop
+        ? { ...selectedImageAnn.crop }
+        : { x: 0, y: 0, w: 1, h: 1 },
+      naturalWidth: selectedImageAnn.naturalWidth ?? 800,
+      naturalHeight: selectedImageAnn.naturalHeight ?? 600,
+    });
+  };
+
+  const handleCropDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  ) => {
+    if (!cropState || !cropStageRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const bounds = cropStageRef.current.getBoundingClientRect();
+    cropDragRef.current = {
+      mode,
+      handle,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origRect: { ...cropState.rect },
+      boxW: Math.max(1, bounds.width),
+      boxH: Math.max(1, bounds.height),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCropDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = cropDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startClientX) / drag.boxW;
+    const dy = (e.clientY - drag.startClientY) / drag.boxH;
+    const MIN = 0.08;
+
+    let { x, y, w, h } = drag.origRect;
+    if (drag.mode === "move") {
+      x = Math.max(0, Math.min(1 - w, x + dx));
+      y = Math.max(0, Math.min(1 - h, y + dy));
+    } else {
+      const handle = drag.handle ?? "se";
+      if (handle.includes("e")) w = Math.max(MIN, Math.min(1 - x, drag.origRect.w + dx));
+      if (handle.includes("w")) {
+        const right = drag.origRect.x + drag.origRect.w;
+        x = Math.max(0, Math.min(right - MIN, drag.origRect.x + dx));
+        w = right - x;
+      }
+      if (handle.includes("s")) h = Math.max(MIN, Math.min(1 - y, drag.origRect.h + dy));
+      if (handle.includes("n")) {
+        const bottom = drag.origRect.y + drag.origRect.h;
+        y = Math.max(0, Math.min(bottom - MIN, drag.origRect.y + dy));
+        h = bottom - y;
+      }
+    }
+    setCropState((prev) => (prev ? { ...prev, rect: { x, y, w, h } } : null));
+  };
+
+  const handleCropDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!cropDragRef.current) return;
+    e.stopPropagation();
+    cropDragRef.current = null;
+  };
+
+  const handleApplyCrop = () => {
+    if (!cropState || !layout) return;
+    const isFull =
+      cropState.rect.x <= 0.005 &&
+      cropState.rect.y <= 0.005 &&
+      cropState.rect.w >= 0.99 &&
+      cropState.rect.h >= 0.99;
+
+    const targetAnn = currentAnnotations.find(
+      (a): a is ImageAnnotation => a.id === cropState.id && a.kind === "image"
+    );
+    if (targetAnn) {
+      const pageW = Math.max(1, layout.fit.pageWidth);
+      const pageH = Math.max(1, layout.fit.pageHeight);
+      const effW = cropState.naturalWidth * cropState.rect.w;
+      const effH = cropState.naturalHeight * cropState.rect.h;
+      const isSwapped = targetAnn.rotation === 90 || targetAnn.rotation === 270;
+      const ratio = isSwapped ? effH / effW : effW / effH;
+      const nextH = Math.max(
+        0.04,
+        Math.min(1 - targetAnn.position.y, (targetAnn.width * pageW) / ratio / pageH)
+      );
+      updateAnnotationById(cropState.id, (ann) =>
+        ann.kind === "image"
+          ? {
+              ...ann,
+              crop: isFull ? undefined : cropState.rect,
+              height: nextH,
+            }
+          : ann
+      );
+    }
+    setCropState(null);
+  };
+
+  const handleImageDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  ) => {
+    if (!selectedImageAnn || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const natRatio =
+      selectedImageAnn.naturalWidth && selectedImageAnn.naturalHeight
+        ? selectedImageAnn.naturalWidth / selectedImageAnn.naturalHeight
+        : (selectedImageAnn.width * layout.fit.pageWidth) /
+          Math.max(1, selectedImageAnn.height * layout.fit.pageHeight);
+
+    imageDragRef.current = {
+      mode,
+      handle,
+      id: selectedImageAnn.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos: { ...selectedImageAnn.position },
+      origW: selectedImageAnn.width,
+      origH: selectedImageAnn.height,
+      natRatio,
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleImageDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = imageDragRef.current;
+    if (!drag || !layout) return;
+    e.stopPropagation();
+    const dxNorm = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dyNorm = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    if (drag.mode === "move") {
+      const nextX = drag.origPos.x + dxNorm;
+      const nextY = drag.origPos.y + dyNorm;
+      updateAnnotationById(drag.id, (ann) =>
+        ann.kind === "image" ? { ...ann, position: { x: nextX, y: nextY } } : ann
+      );
+      return;
+    }
+
+    const handle = drag.handle ?? "se";
+    const MIN_DIM = 0.03;
+    let x = drag.origPos.x;
+    let y = drag.origPos.y;
+    let w = drag.origW;
+    let h = drag.origH;
+
+    if (handle.includes("e")) {
+      w = Math.max(MIN_DIM, Math.min(1 - x, drag.origW + dxNorm));
+    }
+    if (handle.includes("w")) {
+      const right = drag.origPos.x + drag.origW;
+      const newX = Math.max(0, Math.min(right - MIN_DIM, drag.origPos.x + dxNorm));
+      x = newX;
+      w = right - newX;
+    }
+    if (handle.includes("s")) {
+      h = Math.max(MIN_DIM, Math.min(1 - y, drag.origH + dyNorm));
+    }
+    if (handle.includes("n")) {
+      const bottom = drag.origPos.y + drag.origH;
+      const newY = Math.max(0, Math.min(bottom - MIN_DIM, drag.origPos.y + dyNorm));
+      y = newY;
+      h = bottom - newY;
+    }
+
+    // Hold Shift on corner handles to lock natural aspect ratio
+    const isCorner = handle.length === 2;
+    if (e.shiftKey && isCorner) {
+      const pageW = Math.max(1, layout.fit.pageWidth);
+      const pageH = Math.max(1, layout.fit.pageHeight);
+      const targetH = Math.max(MIN_DIM, (w * pageW) / drag.natRatio / pageH);
+      if (handle.includes("n")) {
+        const bottom = drag.origPos.y + drag.origH;
+        y = Math.max(0, bottom - targetH);
+        h = bottom - y;
+      } else {
+        h = Math.min(1 - y, targetH);
+      }
+    }
+
+    updateAnnotationById(drag.id, (ann) =>
+      ann.kind === "image"
+        ? { ...ann, position: { x, y }, width: w, height: h }
+        : ann
+    );
+  };
+
+  const handleImageDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = imageDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    imageDragRef.current = null;
+    if (drag.mode === "move") {
+      removeAnnotationIfOutsidePage(drag.id);
+    }
+  };
+
+  const selectedShapeAnn = useMemo<ShapeAnnotation | null>(() => {
+    if (!selectedShapeId) return null;
+    const found = currentAnnotations.find(
+      (a): a is ShapeAnnotation =>
+        a.id === selectedShapeId &&
+        (a.kind === "rect" ||
+          a.kind === "ellipse" ||
+          a.kind === "line" ||
+          a.kind === "arrow")
+    );
+    return found ?? null;
+  }, [currentAnnotations, selectedShapeId]);
+
+  const selectedSymbolAnn = useMemo<SymbolAnnotation | null>(() => {
+    if (!selectedSymbolId) return null;
+    const found = currentAnnotations.find(
+      (a): a is SymbolAnnotation => a.id === selectedSymbolId && a.kind === "symbol"
+    );
+    return found ?? null;
+  }, [currentAnnotations, selectedSymbolId]);
+
+  const updateSelectedShape = useCallback(
+    (patch: Partial<ShapeAnnotation>) => {
+      if (!selectedShapeId) return;
+      updateAnnotationById(selectedShapeId, (ann) =>
+        ann.kind === "rect" ||
+        ann.kind === "ellipse" ||
+        ann.kind === "line" ||
+        ann.kind === "arrow"
+          ? { ...ann, ...patch }
+          : ann
+      );
+    },
+    [selectedShapeId, updateAnnotationById]
+  );
+
+  const updateSelectedSymbol = useCallback(
+    (patch: Partial<SymbolAnnotation>) => {
+      if (!selectedSymbolId) return;
+      updateAnnotationById(selectedSymbolId, (ann) =>
+        ann.kind === "symbol" ? { ...ann, ...patch } : ann
+      );
+    },
+    [selectedSymbolId, updateAnnotationById]
+  );
+
+  const handleClearObjectEraseMasks = (id: string) => {
+    updateAnnotationById(id, (ann) => {
+      if (
+        ann.kind === "image" ||
+        ann.kind === "table" ||
+        ann.kind === "object3d" ||
+        ann.kind === "rect" ||
+        ann.kind === "ellipse" ||
+        ann.kind === "line" ||
+        ann.kind === "arrow" ||
+        ann.kind === "symbol"
+      ) {
+        return { ...ann, eraseMasks: undefined };
+      }
+      return ann;
+    });
+  };
+
+  const selectedObject3DAnn = useMemo<Object3DAnnotation | null>(() => {
+    if (!selectedObject3DId) return null;
+    const found = currentAnnotations.find(
+      (a): a is Object3DAnnotation =>
+        a.id === selectedObject3DId && a.kind === "object3d"
+    );
+    return found ?? null;
+  }, [currentAnnotations, selectedObject3DId]);
+
+  const rotatingObject3DAnn = useMemo<Object3DAnnotation | null>(() => {
+    if (!rotatingObject3DId) return null;
+    const found = currentAnnotations.find(
+      (a): a is Object3DAnnotation =>
+        a.id === rotatingObject3DId && a.kind === "object3d"
+    );
+    return found ?? null;
+  }, [currentAnnotations, rotatingObject3DId]);
+
+  const updateSelectedObject3D = useCallback(
+    (patch: Partial<Object3DAnnotation>) => {
+      if (!selectedObject3DId) return;
+      updateAnnotationById(selectedObject3DId, (ann) =>
+        ann.kind === "object3d" ? { ...ann, ...patch } : ann
+      );
+    },
+    [selectedObject3DId, updateAnnotationById]
+  );
+
+  const handleInsertObject3D = (shape: Stem3DKind) => {
+    if (!currentImage || !layout) return;
+    const pageW = Math.max(1, layout.fit.pageWidth);
+    const pageH = Math.max(1, layout.fit.pageHeight);
+    // Keep inserted 3D models comfortably square on the page
+    const sizePt = Math.min(pageW, pageH) * 0.34;
+    const normW = Math.min(0.55, sizePt / pageW);
+    const normH = Math.min(0.55, sizePt / pageH);
+    const newId = createId("3d");
+    const obj: Object3DAnnotation = {
+      id: newId,
+      kind: "object3d",
+      shape,
+      position: {
+        x: Math.max(0.05, (1 - normW) / 2),
+        y: Math.max(0.05, (1 - normH) / 2),
+      },
+      width: normW,
+      height: normH,
+      rotX: shape === "axes" ? 20 : 22,
+      rotY: shape === "axes" ? -35 : -32,
+      rotZ: 0,
+      color: "#0f766e",
+      wireframe: false,
+      showHiddenEdges: true,
+      opacity: 1,
+    };
+    commitAnnotation(obj);
+    setSelectedObject3DId(newId);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDuplicateSelectedObject3D = () => {
+    if (!selectedObject3DAnn || !currentImage) return;
+    const newId = createId("3d");
+    const dup: Object3DAnnotation = {
+      ...selectedObject3DAnn,
+      id: newId,
+      position: {
+        x: Math.min(
+          Math.max(0, 1 - selectedObject3DAnn.width),
+          selectedObject3DAnn.position.x + 0.03
+        ),
+        y: Math.min(
+          Math.max(0, 1 - selectedObject3DAnn.height),
+          selectedObject3DAnn.position.y + 0.03
+        ),
+      },
+    };
+    commitAnnotation(dup);
+    setSelectedObject3DId(newId);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDeleteSelectedObject3D = () => {
+    if (!selectedObject3DAnn || !currentImage) return;
+    onChangeAnnotations(
+      currentImage.id,
+      currentAnnotations.filter((a) => a.id !== selectedObject3DAnn.id)
+    );
+    setRedoStacks((prev) => ({
+      ...prev,
+      [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedObject3DAnn],
+    }));
+    setSelectedObject3DId(null);
+    setRotatingObject3DId(null);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleObject3DDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  ) => {
+    if (!selectedObject3DAnn || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    object3DDragRef.current = {
+      mode,
+      handle,
+      id: selectedObject3DAnn.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos: { ...selectedObject3DAnn.position },
+      origW: selectedObject3DAnn.width,
+      origH: selectedObject3DAnn.height,
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleObject3DDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = object3DDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dy = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    if (drag.mode === "move") {
+      const nextX = drag.origPos.x + dx;
+      const nextY = drag.origPos.y + dy;
+      updateAnnotationById(drag.id, (ann) =>
+        ann.kind === "object3d" ? { ...ann, position: { x: nextX, y: nextY } } : ann
+      );
+      return;
+    }
+
+    const handle = drag.handle ?? "se";
+    const MIN = 0.05;
+    let x = drag.origPos.x;
+    let y = drag.origPos.y;
+    let w = drag.origW;
+    let h = drag.origH;
+    if (handle.includes("e")) w = Math.max(MIN, Math.min(1 - x, drag.origW + dx));
+    if (handle.includes("w")) {
+      const right = drag.origPos.x + drag.origW;
+      x = Math.max(0, Math.min(right - MIN, drag.origPos.x + dx));
+      w = right - x;
+    }
+    if (handle.includes("s")) h = Math.max(MIN, Math.min(1 - y, drag.origH + dy));
+    if (handle.includes("n")) {
+      const bottom = drag.origPos.y + drag.origH;
+      y = Math.max(0, Math.min(bottom - MIN, drag.origPos.y + dy));
+      h = bottom - y;
+    }
+    updateAnnotationById(drag.id, (ann) =>
+      ann.kind === "object3d"
+        ? { ...ann, position: { x, y }, width: w, height: h }
+        : ann
+    );
+  };
+
+  const handleObject3DDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = object3DDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    object3DDragRef.current = null;
+    if (drag.mode === "move") {
+      removeAnnotationIfOutsidePage(drag.id);
+    }
+  };
+
+  const selectedTableAnn = useMemo<TableAnnotation | null>(() => {
+    if (!selectedTableId) return null;
+    const found = currentAnnotations.find(
+      (a): a is TableAnnotation => a.id === selectedTableId && a.kind === "table"
+    );
+    return found ?? null;
+  }, [currentAnnotations, selectedTableId]);
+
+  const editingTableAnn = useMemo<TableAnnotation | null>(() => {
+    if (!editingTableId) return null;
+    const found = currentAnnotations.find(
+      (a): a is TableAnnotation => a.id === editingTableId && a.kind === "table"
+    );
+    return found ?? null;
+  }, [currentAnnotations, editingTableId]);
+
+  const updateSelectedTable = useCallback(
+    (patch: Partial<TableAnnotation>) => {
+      if (!selectedTableId) return;
+      updateAnnotationById(selectedTableId, (ann) =>
+        ann.kind === "table" ? { ...ann, ...patch } : ann
+      );
+    },
+    [selectedTableId, updateAnnotationById]
+  );
+
+  const handleInsertTable = () => {
+    if (!currentImage) return;
+    const rows = Math.max(1, Math.min(12, Math.round(tableRowsInput || 3)));
+    const cols = Math.max(1, Math.min(8, Math.round(tableColsInput || 3)));
+    const cells = Array.from({ length: rows }, (_, r) =>
+      Array.from({ length: cols }, (_, c) =>
+        r === 0 ? `Header ${c + 1}` : ""
+      )
+    );
+    const width = Math.min(0.84, Math.max(0.32, cols * 0.16));
+    const height = Math.min(0.72, Math.max(0.14, rows * 0.065));
+    const newId = createId("tbl");
+    const tbl: TableAnnotation = {
+      id: newId,
+      kind: "table",
+      position: {
+        x: Math.max(0.05, (1 - width) / 2),
+        y: Math.max(0.05, (1 - height) / 2),
+      },
+      width,
+      height,
+      rows,
+      cols,
+      cells,
+      headerRow: true,
+      color: "#0f766e",
+      textColor: "#18181b",
+      fontSize: 11,
+      borderWidth: 1,
+    };
+    commitAnnotation(tbl);
+    setSelectedTableId(newId);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDuplicateSelectedTable = () => {
+    if (!selectedTableAnn || !currentImage) return;
+    const newId = createId("tbl");
+    const dup: TableAnnotation = {
+      ...selectedTableAnn,
+      id: newId,
+      position: {
+        x: Math.min(Math.max(0, 1 - selectedTableAnn.width), selectedTableAnn.position.x + 0.03),
+        y: Math.min(Math.max(0, 1 - selectedTableAnn.height), selectedTableAnn.position.y + 0.03),
+      },
+      cells: selectedTableAnn.cells.map((row) => [...row]),
+    };
+    commitAnnotation(dup);
+    setSelectedTableId(newId);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDeleteSelectedTable = () => {
+    if (!selectedTableAnn || !currentImage) return;
+    onChangeAnnotations(
+      currentImage.id,
+      currentAnnotations.filter((a) => a.id !== selectedTableAnn.id)
+    );
+    setRedoStacks((prev) => ({
+      ...prev,
+      [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedTableAnn],
+    }));
+    setSelectedTableId(null);
+    setSelectedObject3DId(null);
+    setRotatingObject3DId(null);
+    setEditingTableId(null);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleModifyTableSize = (
+    tableId: string,
+    dRows: number,
+    dCols: number
+  ) => {
+    updateAnnotationById(tableId, (ann) => {
+      if (ann.kind !== "table") return ann;
+      const nextRows = Math.max(1, Math.min(12, ann.rows + dRows));
+      const nextCols = Math.max(1, Math.min(8, ann.cols + dCols));
+      const nextCells = Array.from({ length: nextRows }, (_, r) =>
+        Array.from({ length: nextCols }, (_, c) => ann.cells[r]?.[c] ?? "")
+      );
+      return { ...ann, rows: nextRows, cols: nextCols, cells: nextCells };
+    });
+  };
+
+  const handleUpdateTableCell = (
+    tableId: string,
+    r: number,
+    c: number,
+    value: string
+  ) => {
+    updateAnnotationById(tableId, (ann) => {
+      if (ann.kind !== "table") return ann;
+      const nextCells = ann.cells.map((row, ri) =>
+        ri === r ? row.map((cell, ci) => (ci === c ? value : cell)) : row
+      );
+      return { ...ann, cells: nextCells };
+    });
+  };
+
+  const handleTableDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  ) => {
+    if (!selectedTableAnn || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    tableDragRef.current = {
+      mode,
+      handle,
+      id: selectedTableAnn.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos: { ...selectedTableAnn.position },
+      origW: selectedTableAnn.width,
+      origH: selectedTableAnn.height,
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleTableDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = tableDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dy = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    if (drag.mode === "move") {
+      const nextX = drag.origPos.x + dx;
+      const nextY = drag.origPos.y + dy;
+      updateAnnotationById(drag.id, (ann) =>
+        ann.kind === "table" ? { ...ann, position: { x: nextX, y: nextY } } : ann
+      );
+      return;
+    }
+
+    const handle = drag.handle ?? "se";
+    const MIN_W = 0.08;
+    const MIN_H = 0.06;
+    let x = drag.origPos.x;
+    let y = drag.origPos.y;
+    let w = drag.origW;
+    let h = drag.origH;
+
+    if (handle.includes("e")) w = Math.max(MIN_W, Math.min(1 - x, drag.origW + dx));
+    if (handle.includes("w")) {
+      const right = drag.origPos.x + drag.origW;
+      x = Math.max(0, Math.min(right - MIN_W, drag.origPos.x + dx));
+      w = right - x;
+    }
+    if (handle.includes("s")) h = Math.max(MIN_H, Math.min(1 - y, drag.origH + dy));
+    if (handle.includes("n")) {
+      const bottom = drag.origPos.y + drag.origH;
+      y = Math.max(0, Math.min(bottom - MIN_H, drag.origPos.y + dy));
+      h = bottom - y;
+    }
+
+    updateAnnotationById(drag.id, (ann) =>
+      ann.kind === "table"
+        ? { ...ann, position: { x, y }, width: w, height: h }
+        : ann
+    );
+  };
+
+  const handleTableDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = tableDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    tableDragRef.current = null;
+    if (drag.mode === "move") {
+      removeAnnotationIfOutsidePage(drag.id);
+    }
+  };
+
+  const handleOpenEquationModal = (existing?: ImageAnnotation) => {
+    setEquationModal({
+      editingId: existing?.id,
+      latex: existing?.latex ?? "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
+      color: existing?.latexColor ?? color,
+      previewUrl: existing?.src ?? null,
+      previewW: existing?.naturalWidth ?? 320,
+      previewH: existing?.naturalHeight ?? 90,
+      error: null,
+      isRendering: false,
+    });
+  };
+
+  const handleSaveEquation = async () => {
+    if (!equationModal || !currentImage || !layout) return;
+    const raw = equationModal.latex.trim();
+    if (!raw) return;
+
+    try {
+      const rendered = await renderLatexToSvgDataUrl(raw, equationModal.color, true);
+      const pageW = Math.max(1, layout.fit.pageWidth);
+      const pageH = Math.max(1, layout.fit.pageHeight);
+
+      if (equationModal.editingId) {
+        const editId = equationModal.editingId;
+        updateAnnotationById(editId, (ann) => {
+          if (ann.kind !== "image") return ann;
+          const nextRatio = rendered.width / Math.max(1, rendered.height);
+          const nextH = Math.max(
+            0.03,
+            Math.min(0.8, (ann.width * pageW) / nextRatio / pageH)
+          );
+          return {
+            ...ann,
+            src: rendered.dataUrl,
+            originalSrc: rendered.dataUrl,
+            bgRemovedSrc: undefined,
+            bgRemoved: false,
+            naturalWidth: rendered.width,
+            naturalHeight: rendered.height,
+            latex: raw,
+            latexColor: equationModal.color,
+            height: nextH,
+          };
+        });
+        setTool("image");
+        setSelectedImageId(editId);
+      } else {
+        const natRatio = rendered.width / Math.max(1, rendered.height);
+        let normW = Math.min(0.6, Math.max(0.18, rendered.width / pageW * 0.9));
+        let normH = (normW * pageW) / natRatio / pageH;
+        if (normH > 0.35) {
+          normH = 0.35;
+          normW = Math.min(0.85, (normH * pageH * natRatio) / pageW);
+        }
+        const newId = createId("eq");
+        commitAnnotation({
+          id: newId,
+          kind: "image",
+          position: {
+            x: Math.max(0.04, (1 - normW) / 2),
+            y: Math.max(0.04, (1 - normH) / 2),
+          },
+          width: normW,
+          height: normH,
+          src: rendered.dataUrl,
+          naturalWidth: rendered.width,
+          naturalHeight: rendered.height,
+          name: "LaTeX Equation",
+          opacity: 1,
+          latex: raw,
+          latexColor: equationModal.color,
+        });
+        setTool("image");
+        setSelectedTextId(null);
+        setSelectedImageId(newId);
+      }
+      setImageRenderTick((t) => t + 1);
+      setEquationModal(null);
+    } catch (err) {
+      setEquationModal((prev) =>
+        prev
+          ? {
+              ...prev,
+              error:
+                err instanceof Error ? err.message : "Could not render equation.",
+            }
+          : null
+      );
+    }
+  };
+
+  const handleDuplicateSelectedShape = () => {
+    if (!selectedShapeAnn || !currentImage) return;
+    const newId = createId("shp");
+    const dup: ShapeAnnotation = {
+      ...selectedShapeAnn,
+      id: newId,
+      start: {
+        x: Math.min(0.95, selectedShapeAnn.start.x + 0.03),
+        y: Math.min(0.95, selectedShapeAnn.start.y + 0.03),
+      },
+      end: {
+        x: Math.min(0.98, selectedShapeAnn.end.x + 0.03),
+        y: Math.min(0.98, selectedShapeAnn.end.y + 0.03),
+      },
+      eraseMasks: selectedShapeAnn.eraseMasks?.map((m) => ({
+        ...m,
+        id: createId("ers"),
+        points: m.points.map((p) => ({
+          x: Math.min(1, p.x + 0.03),
+          y: Math.min(1, p.y + 0.03),
+        })),
+      })),
+    };
+    commitAnnotation(dup);
+    setSelectedShapeId(newId);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDeleteSelectedShape = () => {
+    if (!selectedShapeAnn || !currentImage) return;
+    onChangeAnnotations(
+      currentImage.id,
+      currentAnnotations.filter((a) => a.id !== selectedShapeAnn.id)
+    );
+    setRedoStacks((prev) => ({
+      ...prev,
+      [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedShapeAnn],
+    }));
+    setSelectedShapeId(null);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDuplicateSelectedSymbol = () => {
+    if (!selectedSymbolAnn || !currentImage) return;
+    const newId = createId("sym");
+    const dup: SymbolAnnotation = {
+      ...selectedSymbolAnn,
+      id: newId,
+      position: {
+        x: Math.min(0.95, selectedSymbolAnn.position.x + 0.03),
+        y: Math.min(0.95, selectedSymbolAnn.position.y + 0.03),
+      },
+    };
+    commitAnnotation(dup);
+    setSelectedSymbolId(newId);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleDeleteSelectedSymbol = () => {
+    if (!selectedSymbolAnn || !currentImage) return;
+    onChangeAnnotations(
+      currentImage.id,
+      currentAnnotations.filter((a) => a.id !== selectedSymbolAnn.id)
+    );
+    setRedoStacks((prev) => ({
+      ...prev,
+      [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedSymbolAnn],
+    }));
+    setSelectedSymbolId(null);
+    setObjectEraseTargetId(null);
+  };
+
+  const handleShapeDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  ) => {
+    if (!selectedShapeAnn || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    shapeDragRef.current = {
+      mode,
+      handle,
+      id: selectedShapeAnn.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origStart: { ...selectedShapeAnn.start },
+      origEnd: { ...selectedShapeAnn.end },
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleShapeDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = shapeDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dy = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    if (drag.mode === "move") {
+      updateAnnotationById(drag.id, (ann) =>
+        ann.kind === "rect" ||
+        ann.kind === "ellipse" ||
+        ann.kind === "line" ||
+        ann.kind === "arrow"
+          ? {
+              ...ann,
+              start: { x: drag.origStart.x + dx, y: drag.origStart.y + dy },
+              end: { x: drag.origEnd.x + dx, y: drag.origEnd.y + dy },
+            }
+          : ann
+      );
+      return;
+    }
+
+    const handle = drag.handle ?? "se";
+    const startLeft = drag.origStart.x <= drag.origEnd.x;
+    const startTop = drag.origStart.y <= drag.origEnd.y;
+    const minX = Math.min(drag.origStart.x, drag.origEnd.x);
+    const maxX = Math.max(drag.origStart.x, drag.origEnd.x);
+    const minY = Math.min(drag.origStart.y, drag.origEnd.y);
+    const maxY = Math.max(drag.origStart.y, drag.origEnd.y);
+    const MIN = 0.02;
+
+    let newMinX = minX;
+    let newMaxX = maxX;
+    let newMinY = minY;
+    let newMaxY = maxY;
+
+    if (handle.includes("e")) newMaxX = Math.max(minX + MIN, Math.min(1, maxX + dx));
+    if (handle.includes("w")) newMinX = Math.max(0, Math.min(maxX - MIN, minX + dx));
+    if (handle.includes("s")) newMaxY = Math.max(minY + MIN, Math.min(1, maxY + dy));
+    if (handle.includes("n")) newMinY = Math.max(0, Math.min(maxY - MIN, minY + dy));
+
+    updateAnnotationById(drag.id, (ann) =>
+      ann.kind === "rect" ||
+      ann.kind === "ellipse" ||
+      ann.kind === "line" ||
+      ann.kind === "arrow"
+        ? {
+            ...ann,
+            start: {
+              x: startLeft ? newMinX : newMaxX,
+              y: startTop ? newMinY : newMaxY,
+            },
+            end: {
+              x: startLeft ? newMaxX : newMinX,
+              y: startTop ? newMaxY : newMinY,
+            },
+          }
+        : ann
+    );
+  };
+
+  const handleShapeDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = shapeDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    shapeDragRef.current = null;
+    if (drag.mode === "move") {
+      removeAnnotationIfOutsidePage(drag.id);
+    }
+  };
+
+  const handleSymbolDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "ne" | "sw" | "se"
+  ) => {
+    if (!selectedSymbolAnn || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    symbolDragRef.current = {
+      mode,
+      handle,
+      id: selectedSymbolAnn.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos: { ...selectedSymbolAnn.position },
+      origSize: selectedSymbolAnn.size,
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleSymbolDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = symbolDragRef.current;
+    if (!drag || !layout) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dy = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    if (drag.mode === "move") {
+      updateAnnotationById(drag.id, (ann) =>
+        ann.kind === "symbol"
+          ? {
+              ...ann,
+              position: {
+                x: drag.origPos.x + dx,
+                y: drag.origPos.y + dy,
+              },
+            }
+          : ann
+      );
+      return;
+    }
+
+    const handle = drag.handle ?? "se";
+    const pxDelta =
+      ((handle.includes("e") ? dx : -dx) * drag.pageDisplayW +
+        (handle.includes("s") ? dy : -dy) * drag.pageDisplayH) /
+      2;
+    const ptDelta = pxDelta / Math.max(0.1, layout.displayScale);
+    const nextSize = Math.max(12, Math.min(180, Math.round(drag.origSize + ptDelta * 2)));
+    setSymbolSize(Math.min(72, nextSize));
+    updateAnnotationById(drag.id, (ann) =>
+      ann.kind === "symbol" ? { ...ann, size: nextSize } : ann
+    );
+  };
+
+  const handleSymbolDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = symbolDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    symbolDragRef.current = null;
+    if (drag.mode === "move") {
+      removeAnnotationIfOutsidePage(drag.id);
+    }
+  };
 
   const selectTool = (nextTool: AnnotationTool) => {
     setPendingText(null);
     setDraftAnnotation(null);
+    setObjectEraseTargetId(null);
+    const nextIsShape =
+      nextTool === "rect" ||
+      nextTool === "ellipse" ||
+      nextTool === "line" ||
+      nextTool === "arrow";
+    if (nextTool !== "text") {
+      setSelectedTextId(null);
+    }
+    if (nextTool !== "image") {
+      setSelectedImageId(null);
+      setShowImageAdjust(false);
+    }
+    if (!nextIsShape) {
+      setSelectedShapeId(null);
+    }
+    if (nextTool !== "symbol") {
+      setSelectedSymbolId(null);
+      setShowAllSymbols(false);
+    }
+    if (nextTool !== "table") {
+      setSelectedTableId(null);
+    }
+    if (nextTool !== "object3d") {
+      setSelectedObject3DId(null);
+      setRotatingObject3DId(null);
+    }
     setTool(nextTool);
     if (nextTool === "highlighter" && !hasHighlightedOnceRef.current) {
       hasHighlightedOnceRef.current = true;
@@ -790,19 +2659,29 @@ export function PdfAnnotateModal({
     [currentAnnotations, currentImage, onChangeAnnotations]
   );
 
+  // Global magnetic eraser ONLY erases pen strokes, highlighter strokes, and symbols.
+  // Images, shapes, and text can only be deleted with their Delete button (or Delete key).
   const eraseAtPoint = useCallback(
     (pt: NormalizedPoint) => {
       if (!currentImage || currentAnnotations.length === 0) return;
       const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
       const tolerance = Math.max(0.012, eraserSize / 2 / pageW);
       for (let i = currentAnnotations.length - 1; i >= 0; i--) {
-        if (hitTestAnnotation(currentAnnotations[i], pt, tolerance)) {
-          const removed = currentAnnotations[i];
+        const candidate = currentAnnotations[i];
+        if (
+          candidate.kind !== "pen" &&
+          candidate.kind !== "highlighter" &&
+          candidate.kind !== "symbol"
+        ) {
+          continue;
+        }
+        if (hitTestAnnotation(candidate, pt, tolerance, pageW, pageH)) {
           const next = currentAnnotations.filter((_, idx) => idx !== i);
           onChangeAnnotations(currentImage.id, next);
           setRedoStacks((prev) => ({
             ...prev,
-            [currentImage.id]: [...(prev[currentImage.id] ?? []), removed],
+            [currentImage.id]: [...(prev[currentImage.id] ?? []), candidate],
           }));
           return;
         }
@@ -814,9 +2693,11 @@ export function PdfAnnotateModal({
   const getNormalizedPoint = (
     e: ReactPointerEvent<HTMLCanvasElement>
   ): NormalizedPoint => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    const pageRect =
+      pageContainerRef.current?.getBoundingClientRect() ??
+      e.currentTarget.getBoundingClientRect();
+    const x = (e.clientX - pageRect.left) / Math.max(1, pageRect.width);
+    const y = (e.clientY - pageRect.top) / Math.max(1, pageRect.height);
     return { x, y };
   };
 
@@ -855,7 +2736,9 @@ export function PdfAnnotateModal({
   const moveEraserCursorEl = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const el = eraserCursorElRef.current;
     if (!el) return;
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect =
+      pageContainerRef.current?.getBoundingClientRect() ??
+      e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
@@ -868,44 +2751,30 @@ export function PdfAnnotateModal({
     el.style.opacity = "0";
   };
 
-  const paintBrushEraseSegment = (
-    fromPt: NormalizedPoint,
-    toPt: NormalizedPoint,
-    sizePt: number
-  ) => {
+  const paintBrushErasePreview = (activeMask: MaskEraseAnnotation) => {
     const canvas = canvasRef.current;
     if (!canvas || !layout) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const scaleFactor = canvas.width / Math.max(1, layout.fit.pageWidth);
-    const lineWidth = Math.max(2, sizePt * scaleFactor);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bleed = getCanvasBleed(layout);
+    const pageW = Math.round(layout.displayW * dpr);
+    const pageH = Math.round(layout.displayH * dpr);
+    const offX = Math.round(bleed.x * dpr);
+    const offY = Math.round(bleed.y * dpr);
 
-    ctx.save();
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.strokeStyle = "rgba(0,0,0,1)";
-    ctx.fillStyle = "rgba(0,0,0,1)";
-    ctx.lineWidth = lineWidth;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-
-    if (fromPt.x === toPt.x && fromPt.y === toPt.y) {
-      ctx.beginPath();
-      ctx.arc(
-        toPt.x * canvas.width,
-        toPt.y * canvas.height,
-        lineWidth / 2,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-    } else {
-      ctx.beginPath();
-      ctx.moveTo(fromPt.x * canvas.width, fromPt.y * canvas.height);
-      ctx.lineTo(toPt.x * canvas.width, toPt.y * canvas.height);
-      ctx.stroke();
-    }
-    ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(1, 0, 0, 1, offX, offY);
+    renderAnnotationsToCanvas(
+      ctx,
+      pageW,
+      pageH,
+      layout.fit.pageWidth,
+      [...currentAnnotations, activeMask],
+      () => setImageRenderTick((t) => t + 1)
+    );
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -930,31 +2799,142 @@ export function PdfAnnotateModal({
     }
 
     if (tool === "text") {
-      if (pendingText?.value.trim()) {
-        commitAnnotation({
-          id: createId("txt"),
-          kind: "text",
-          position: pendingText.position,
-          text: pendingText.value,
-          color,
-          size: textSize,
-          bold: textBold,
-          italic: textItalic,
-        });
+      if (pendingText) {
+        if (pendingText.value.trim()) {
+          commitPendingText();
+        } else {
+          setPendingText(null);
+        }
+        return;
       }
+
+      // Check if clicking on an existing text annotation to select it
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+        const ann = currentAnnotations[i];
+        if (
+          ann.kind === "text" &&
+          hitTestAnnotation(ann, pt, 0.01, pageW, pageH)
+        ) {
+          setSelectedTextId(ann.id);
+          syncToolbarFromText(ann);
+          return;
+        }
+      }
+
+      setSelectedTextId(null);
       setPendingText({ position: pt, value: "" });
       return;
     }
 
+    if (tool === "image") {
+      // Clicking an existing attached image selects it for moving/free resizing
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+        const ann = currentAnnotations[i];
+        if (
+          ann.kind === "image" &&
+          hitTestAnnotation(ann, pt, 0.01, pageW, pageH)
+        ) {
+          setSelectedImageId(ann.id);
+          return;
+        }
+      }
+      setSelectedImageId(null);
+      return;
+    }
+
+    if (tool === "table") {
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+        const ann = currentAnnotations[i];
+        if (
+          ann.kind === "table" &&
+          hitTestAnnotation(ann, pt, 0.01, pageW, pageH)
+        ) {
+          setSelectedTableId(ann.id);
+          return;
+        }
+      }
+      setSelectedTableId(null);
+      return;
+    }
+
+    if (tool === "object3d") {
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+        const ann = currentAnnotations[i];
+        if (
+          ann.kind === "object3d" &&
+          hitTestAnnotation(ann, pt, 0.01, pageW, pageH)
+        ) {
+          setSelectedObject3DId(ann.id);
+          return;
+        }
+      }
+      setSelectedObject3DId(null);
+      return;
+    }
+
+    // Per-object portion-erase mode (paints ONLY into the selected image/shape/symbol)
+    if (objectEraseTargetId) {
+      isDrawingRef.current = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const mask: MaskEraseAnnotation = {
+        id: createId("objers"),
+        kind: "erase_mask",
+        points: [pt],
+        size: objectEraseSize,
+      };
+      objectEraseStrokeRef.current = { targetId: objectEraseTargetId, mask };
+      updateAnnotationById(objectEraseTargetId, (ann) => {
+        if (
+          ann.kind === "image" ||
+          ann.kind === "table" ||
+          ann.kind === "object3d" ||
+          ann.kind === "rect" ||
+          ann.kind === "ellipse" ||
+          ann.kind === "line" ||
+          ann.kind === "arrow" ||
+          ann.kind === "symbol"
+        ) {
+          return { ...ann, eraseMasks: [...(ann.eraseMasks ?? []), mask] };
+        }
+        return ann;
+      });
+      return;
+    }
+
     if (tool === "symbol") {
+      // Clicking an existing symbol selects it for move/resize/erase-portion
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+        const ann = currentAnnotations[i];
+        if (
+          ann.kind === "symbol" &&
+          hitTestAnnotation(ann, pt, 0.015, pageW, pageH)
+        ) {
+          setSelectedSymbolId(ann.id);
+          setColor(ann.color);
+          setSymbolSize(Math.min(72, Math.round(ann.size)));
+          return;
+        }
+      }
+      const newSymId = createId("sym");
       commitAnnotation({
-        id: createId("sym"),
+        id: newSymId,
         kind: "symbol",
         symbol: selectedSymbol,
         position: pt,
         color,
         size: symbolSize,
       });
+      setSelectedSymbolId(newSymId);
       return;
     }
 
@@ -963,16 +2943,46 @@ export function PdfAnnotateModal({
       e.currentTarget.setPointerCapture(e.pointerId);
       moveEraserCursorEl(e);
       if (eraserMode === "brush") {
-        draftBrushRef.current = {
+        const brush = {
           id: createId("ers"),
           points: [pt],
           size: eraserSize,
         };
-        paintBrushEraseSegment(pt, pt, eraserSize);
+        draftBrushRef.current = brush;
+        paintBrushErasePreview({ ...brush, kind: "erase_mask" });
       } else {
         eraseAtPoint(pt);
       }
       return;
+    }
+
+    // If using a shape tool and clicking an existing shape, select it for move/resize/erase
+    if (
+      tool === "rect" ||
+      tool === "ellipse" ||
+      tool === "line" ||
+      tool === "arrow"
+    ) {
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+        const ann = currentAnnotations[i];
+        if (
+          (ann.kind === "rect" ||
+            ann.kind === "ellipse" ||
+            ann.kind === "line" ||
+            ann.kind === "arrow") &&
+          hitTestAnnotation(ann, pt, 0.012, pageW, pageH)
+        ) {
+          setSelectedShapeId(ann.id);
+          setColor(ann.color);
+          setPenSize(Math.round(ann.size));
+          setPenStyle(ann.penStyle);
+          setShapeFilled(Boolean(ann.filled));
+          return;
+        }
+      }
+      setSelectedShapeId(null);
     }
 
     isDrawingRef.current = true;
@@ -1017,20 +3027,51 @@ export function PdfAnnotateModal({
       return;
     }
 
-    if (tool === "eraser") {
+    if (tool === "eraser" || objectEraseTargetId) {
       moveEraserCursorEl(e);
     }
 
     if (!isDrawingRef.current) return;
+
+    if (objectEraseTargetId && objectEraseStrokeRef.current) {
+      const stroke = objectEraseStrokeRef.current;
+      const last = stroke.mask.points[stroke.mask.points.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.002) {
+        stroke.mask.points.push(pt);
+        const maskId = stroke.mask.id;
+        const nextPts = [...stroke.mask.points];
+        updateAnnotationById(stroke.targetId, (ann) => {
+          if (
+            ann.kind === "image" ||
+            ann.kind === "table" ||
+            ann.kind === "object3d" ||
+            ann.kind === "rect" ||
+            ann.kind === "ellipse" ||
+            ann.kind === "line" ||
+            ann.kind === "arrow" ||
+            ann.kind === "symbol"
+          ) {
+            return {
+              ...ann,
+              eraseMasks: (ann.eraseMasks ?? []).map((m) =>
+                m.id === maskId ? { ...m, points: nextPts } : m
+              ),
+            };
+          }
+          return ann;
+        });
+      }
+      return;
+    }
 
     if (tool === "eraser") {
       if (eraserMode === "brush") {
         const active = draftBrushRef.current;
         if (!active) return;
         const last = active.points[active.points.length - 1];
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.0015) {
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.002) {
           active.points.push(pt);
-          paintBrushEraseSegment(last ?? pt, pt, active.size);
+          paintBrushErasePreview({ ...active, kind: "erase_mask" });
         }
       } else {
         eraseAtPoint(pt);
@@ -1070,6 +3111,10 @@ export function PdfAnnotateModal({
       }
       return;
     }
+    if (objectEraseStrokeRef.current) {
+      objectEraseStrokeRef.current = null;
+      return;
+    }
     if (tool === "eraser" && draftBrushRef.current) {
       const brush = draftBrushRef.current;
       draftBrushRef.current = null;
@@ -1083,24 +3128,197 @@ export function PdfAnnotateModal({
     }
     if (draftAnnotation) {
       commitAnnotation(draftAnnotation);
+      if (
+        draftAnnotation.kind === "rect" ||
+        draftAnnotation.kind === "ellipse" ||
+        draftAnnotation.kind === "line" ||
+        draftAnnotation.kind === "arrow"
+      ) {
+        setSelectedShapeId(draftAnnotation.id);
+      }
       setDraftAnnotation(null);
     }
   };
 
   const commitPendingText = () => {
-    if (pendingText?.value.trim()) {
+    if (!pendingText) return;
+    const trimmed = pendingText.value;
+    if (pendingText.editingId) {
+      if (trimmed.trim() && currentImage) {
+        const editId = pendingText.editingId;
+        updateAnnotationById(editId, (ann) =>
+          ann.kind === "text"
+            ? {
+                ...ann,
+                position: pendingText.position,
+                text: trimmed,
+                color,
+                size: textSize,
+                bold: textBold,
+                italic: textItalic,
+                align: textAlign,
+                fontFamily: textFontFamily,
+                bgColor: textBgColor || undefined,
+              }
+            : ann
+        );
+        setSelectedTextId(editId);
+      } else if (currentImage) {
+        const editId = pendingText.editingId;
+        onChangeAnnotations(
+          currentImage.id,
+          currentAnnotations.filter((a) => a.id !== editId)
+        );
+        setSelectedTextId(null);
+      }
+    } else if (trimmed.trim()) {
+      const newId = createId("txt");
       commitAnnotation({
-        id: createId("txt"),
+        id: newId,
         kind: "text",
         position: pendingText.position,
-        text: pendingText.value,
+        text: trimmed,
         color,
         size: textSize,
         bold: textBold,
         italic: textItalic,
+        align: textAlign,
+        fontFamily: textFontFamily,
+        bgColor: textBgColor || undefined,
       });
+      setSelectedTextId(newId);
     }
     setPendingText(null);
+  };
+
+  const handleDuplicateSelectedText = () => {
+    if (!selectedTextAnn || !currentImage) return;
+    const newId = createId("txt");
+    const dup: TextAnnotation = {
+      ...selectedTextAnn,
+      id: newId,
+      position: {
+        x: Math.min(0.92, selectedTextAnn.position.x + 0.03),
+        y: Math.min(0.92, selectedTextAnn.position.y + 0.03),
+      },
+    };
+    commitAnnotation(dup);
+    setSelectedTextId(newId);
+  };
+
+  const handleDeleteSelectedText = () => {
+    if (!selectedTextAnn || !currentImage) return;
+    onChangeAnnotations(
+      currentImage.id,
+      currentAnnotations.filter((a) => a.id !== selectedTextAnn.id)
+    );
+    setRedoStacks((prev) => ({
+      ...prev,
+      [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedTextAnn],
+    }));
+    setSelectedTextId(null);
+  };
+
+  const handleStartEditSelectedText = () => {
+    if (!selectedTextAnn) return;
+    syncToolbarFromText(selectedTextAnn);
+    setPendingText({
+      position: selectedTextAnn.position,
+      value: selectedTextAnn.text,
+      editingId: selectedTextAnn.id,
+    });
+  };
+
+  const handleTextDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "ne" | "sw" | "se"
+  ) => {
+    if (!selectedTextAnn || !layout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const box = measureTextAnnotationBox(
+      selectedTextAnn,
+      layout.fit.pageWidth,
+      layout.fit.pageHeight
+    );
+    textDragRef.current = {
+      mode,
+      handle,
+      id: selectedTextAnn.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origPos: { ...selectedTextAnn.position },
+      origSize: selectedTextAnn.size,
+      origBox: box,
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleTextDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = textDragRef.current;
+    if (!drag || !layout) return;
+    e.stopPropagation();
+    const dxNorm = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dyNorm = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    if (drag.mode === "move") {
+      const nextX = drag.origPos.x + dxNorm;
+      const nextY = drag.origPos.y + dyNorm;
+      updateAnnotationById(drag.id, (ann) =>
+        ann.kind === "text" ? { ...ann, position: { x: nextX, y: nextY } } : ann
+      );
+      return;
+    }
+
+    // Corner drag-to-resize (scales font size cleanly while anchoring the opposite corner)
+    const handle = drag.handle ?? "se";
+    const origW = Math.max(0.02, drag.origBox.w);
+    const origH = Math.max(0.02, drag.origBox.h);
+    const deltaW = handle === "ne" || handle === "se" ? dxNorm : -dxNorm;
+    const deltaH = handle === "sw" || handle === "se" ? dyNorm : -dyNorm;
+
+    const scaleX = (origW + deltaW) / origW;
+    const scaleY = (origH + deltaH) / origH;
+    const scale =
+      Math.abs(scaleX - 1) >= Math.abs(scaleY - 1) ? scaleX : scaleY;
+    const nextSize = Math.max(8, Math.min(120, Math.round(drag.origSize * scale)));
+    setTextSize(nextSize);
+
+    updateAnnotationById(drag.id, (ann) => {
+      if (ann.kind !== "text") return ann;
+      const nextAnn: TextAnnotation = { ...ann, size: nextSize };
+      if (handle === "se") return nextAnn;
+
+      const nextBox = measureTextAnnotationBox(
+        nextAnn,
+        layout.fit.pageWidth,
+        layout.fit.pageHeight
+      );
+      const rightAnchor = drag.origBox.x + drag.origBox.w;
+      const bottomAnchor = drag.origBox.y + drag.origBox.h;
+      const nextX =
+        handle === "nw" || handle === "sw"
+          ? Math.max(0, rightAnchor - nextBox.w)
+          : drag.origBox.x;
+      const nextY =
+        handle === "nw" || handle === "ne"
+          ? Math.max(0, bottomAnchor - nextBox.h)
+          : drag.origBox.y;
+      return { ...nextAnn, position: { x: nextX, y: nextY } };
+    });
+  };
+
+  const handleTextDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = textDragRef.current;
+    if (!drag) return;
+    e.stopPropagation();
+    textDragRef.current = null;
+    if (drag.mode === "move") {
+      removeAnnotationIfOutsidePage(drag.id);
+    }
   };
 
   const handleUndo = () => {
@@ -1149,8 +3367,36 @@ export function PdfAnnotateModal({
 
   const handleInsertBlankPage = () => {
     setPendingText(null);
-    onAddBlankPage(pageIndex, "#ffffff");
+    setConfirmDeletePage(false);
+    // Inherit the current page's color and orientation when on a blank page;
+    // otherwise let the app reuse the last used blank page settings
+    const inheritColor =
+      currentImage?.itemType === "blank" ? currentImage.pageBgColor : undefined;
+    const inheritOrientation =
+      currentImage?.itemType === "blank"
+        ? currentImage.pageOrientation
+        : undefined;
+    onAddBlankPage(pageIndex, inheritColor, inheritOrientation);
     setPageIndex(pageIndex + 1);
+  };
+
+  const handleDeleteCurrentPage = () => {
+    if (!currentImage) return;
+    if (!confirmDeletePage) {
+      setConfirmDeletePage(true);
+      setTimeout(() => setConfirmDeletePage(false), 3000);
+      return;
+    }
+    setConfirmDeletePage(false);
+    setPendingText(null);
+    const idToDelete = currentImage.id;
+    const isLastRemaining = images.length <= 1;
+    onDeletePage(idToDelete);
+    if (isLastRemaining) {
+      handleClose();
+    } else if (pageIndex >= images.length - 1) {
+      setPageIndex(Math.max(0, images.length - 2));
+    }
   };
 
   if (!mounted || !open || !currentImage || !layout) return null;
@@ -1165,6 +3411,15 @@ export function PdfAnnotateModal({
   const zoomPercent = Math.round(zoom * 100);
   const adjustZoom = (next: number) => {
     setZoom(Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next)) * 100) / 100);
+  };
+
+  shortcutActionsRef.current = {
+    undo: handleUndo,
+    redo: handleRedo,
+    selectTool,
+    toggleFullscreen,
+    adjustZoom,
+    getZoom: () => zoom,
   };
 
   const captionFontCss =
@@ -1183,7 +3438,7 @@ export function PdfAnnotateModal({
   const swaps = rot === 90 || rot === 270;
 
   const isBlankPage = currentImage.itemType === "blank";
-  const blankBgColor = currentImage.pageBgColor || "#ffffff";
+  const blankBgColor = currentImage.pageBgColor || "#f6fdf9";
 
   const toolbarControls = (
     <>
@@ -1195,30 +3450,33 @@ export function PdfAnnotateModal({
       >
         {(
           [
-            { id: "pan", label: "Move", Icon: Hand },
-            { id: "laser", label: "Laser", Icon: Radio },
-            { id: "pen", label: "Pen", Icon: PenTool },
-            { id: "highlighter", label: "Highlight", Icon: Highlighter },
-            { id: "text", label: "Text", Icon: Type },
-            { id: "rect", label: "Rectangle", Icon: Square },
-            { id: "ellipse", label: "Circle", Icon: Circle },
-            { id: "line", label: "Line", Icon: Minus },
-            { id: "arrow", label: "Arrow", Icon: MoveUpRight },
-            { id: "symbol", label: "Symbols", Icon: Shapes },
-            { id: "eraser", label: "Eraser", Icon: Eraser },
+            { id: "pan", label: "Move", shortcut: "V", Icon: Hand },
+            { id: "laser", label: "Laser", shortcut: "L", Icon: Radio },
+            { id: "pen", label: "Pen", shortcut: "P", Icon: PenTool },
+            { id: "highlighter", label: "Highlight", shortcut: "M", Icon: Highlighter },
+            { id: "text", label: "Text", shortcut: "T", Icon: Type },
+            { id: "eraser", label: "Eraser", shortcut: "E", Icon: Eraser },
+            { id: "image", label: "Image", shortcut: "I", Icon: ImagePlus },
+            { id: "table", label: "Table", shortcut: "G", Icon: Table2 },
+            { id: "object3d", label: "3D", shortcut: "D", Icon: Box },
+            { id: "rect", label: "Rectangle", shortcut: "R", Icon: Square },
+            { id: "ellipse", label: "Circle", shortcut: "O", Icon: Circle },
+            { id: "line", label: "Line", shortcut: "N", Icon: Minus },
+            { id: "arrow", label: "Arrow", shortcut: "A", Icon: MoveUpRight },
+            { id: "symbol", label: "Symbols", shortcut: "S", Icon: Shapes },
           ] as const
-        ).map(({ id, label, Icon }) => (
+        ).map(({ id, label, shortcut, Icon }) => (
           <button
             key={id}
             type="button"
             onClick={() => selectTool(id)}
-            title={label}
+            title={`${label} (${shortcut})`}
             aria-label={label}
             aria-pressed={tool === id}
             className={cn(
               "inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors",
               tool === id
-                ? "bg-zinc-900 text-white shadow-2xs"
+                ? "bg-emerald-700 text-white shadow-2xs"
                 : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
             )}
           >
@@ -1229,7 +3487,11 @@ export function PdfAnnotateModal({
       </div>
 
       {/* Color palette + custom picker */}
-      {tool !== "eraser" && tool !== "pan" && (
+      {tool !== "eraser" &&
+        tool !== "pan" &&
+        tool !== "image" &&
+        tool !== "table" &&
+        tool !== "object3d" && (
         <div className="flex items-center gap-1.5">
           {PRESET_ANNOTATION_COLORS.map((c) => (
             <button
@@ -1238,12 +3500,21 @@ export function PdfAnnotateModal({
               title={c.label}
               aria-label={`Color ${c.label}`}
               aria-pressed={color.toLowerCase() === c.value.toLowerCase()}
-              onClick={() => setColor(c.value)}
+              onClick={() => {
+                setColor(c.value);
+                if (tool === "text" && selectedTextId) {
+                  updateSelectedText({ color: c.value });
+                } else if (selectedShapeId) {
+                  updateSelectedShape({ color: c.value });
+                } else if (selectedSymbolId) {
+                  updateSelectedSymbol({ color: c.value });
+                }
+              }}
               style={{ backgroundColor: c.value }}
               className={cn(
                 "h-5 w-5 rounded-full border border-black/15 transition-transform",
                 color.toLowerCase() === c.value.toLowerCase()
-                  ? "scale-115 ring-2 ring-zinc-900 ring-offset-1"
+                  ? "scale-115 ring-2 ring-emerald-700 ring-offset-1"
                   : "hover:scale-110"
               )}
             />
@@ -1255,7 +3526,16 @@ export function PdfAnnotateModal({
             <input
               type="color"
               value={color}
-              onChange={(e) => setColor(e.target.value)}
+              onChange={(e) => {
+                setColor(e.target.value);
+                if (tool === "text" && selectedTextId) {
+                  updateSelectedText({ color: e.target.value });
+                } else if (selectedShapeId) {
+                  updateSelectedShape({ color: e.target.value });
+                } else if (selectedSymbolId) {
+                  updateSelectedSymbol({ color: e.target.value });
+                }
+              }}
               aria-label="Pick custom color"
               className="h-8 w-8 cursor-pointer opacity-0"
             />
@@ -1264,25 +3544,36 @@ export function PdfAnnotateModal({
       )}
 
       {/* Size slider */}
-      {tool !== "eraser" && tool !== "pan" && (
+      {tool !== "eraser" &&
+        tool !== "pan" &&
+        tool !== "image" &&
+        tool !== "table" &&
+        tool !== "object3d" && (
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-medium text-zinc-500">
             {tool === "text" ? "Font" : tool === "symbol" ? "Size" : "Pen"}
           </span>
           <input
             type="range"
-            min={tool === "text" ? 10 : tool === "symbol" ? 12 : 1}
-            max={tool === "text" ? 64 : tool === "symbol" ? 72 : 24}
+            min={tool === "text" ? 8 : tool === "symbol" ? 12 : 1}
+            max={tool === "text" ? 120 : tool === "symbol" ? 72 : 24}
             step={1}
             value={activeSize}
             onChange={(e) => {
               const v = Number(e.target.value);
-              if (tool === "text") setTextSize(v);
-              else if (tool === "symbol") setSymbolSize(v);
-              else setPenSize(v);
+              if (tool === "text") {
+                setTextSize(v);
+                if (selectedTextId) updateSelectedText({ size: v });
+              } else if (tool === "symbol") {
+                setSymbolSize(v);
+                if (selectedSymbolId) updateSelectedSymbol({ size: v });
+              } else {
+                setPenSize(v);
+                if (selectedShapeId) updateSelectedShape({ size: v });
+              }
             }}
             aria-label="Tool size"
-            className="h-1 w-20 cursor-pointer appearance-none rounded-full bg-zinc-300 accent-zinc-900"
+            className="h-1 w-20 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
           />
           <span className="w-8 text-[11px] font-medium tabular-nums text-zinc-700">
             {activeSize}pt
@@ -1312,7 +3603,7 @@ export function PdfAnnotateModal({
                 className={cn(
                   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
                   eraserMode === opt.value
-                    ? "bg-zinc-900 text-white"
+                    ? "bg-emerald-700 text-white"
                     : "text-zinc-600 hover:text-zinc-900"
                 )}
               >
@@ -1331,7 +3622,7 @@ export function PdfAnnotateModal({
               value={eraserSize}
               onChange={(e) => setEraserSize(Number(e.target.value))}
               aria-label="Eraser size"
-              className="h-1 w-24 cursor-pointer appearance-none rounded-full bg-zinc-300 accent-zinc-900"
+              className="h-1 w-24 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
             />
             <span className="w-8 text-[11px] font-medium tabular-nums text-zinc-700">
               {eraserSize}pt
@@ -1349,11 +3640,14 @@ export function PdfAnnotateModal({
             <button
               key={ps.value}
               type="button"
-              onClick={() => setPenStyle(ps.value)}
+              onClick={() => {
+                setPenStyle(ps.value);
+                if (selectedShapeId) updateSelectedShape({ penStyle: ps.value });
+              }}
               className={cn(
                 "rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
                 penStyle === ps.value
-                  ? "bg-zinc-900 text-white"
+                  ? "bg-emerald-700 text-white"
                   : "text-zinc-600 hover:text-zinc-900"
               )}
             >
@@ -1369,8 +3663,11 @@ export function PdfAnnotateModal({
           <input
             type="checkbox"
             checked={shapeFilled}
-            onChange={(e) => setShapeFilled(e.target.checked)}
-            className="h-3 w-3 accent-zinc-900"
+            onChange={(e) => {
+              setShapeFilled(e.target.checked);
+              if (selectedShapeId) updateSelectedShape({ filled: e.target.checked });
+            }}
+            className="h-3 w-3 accent-emerald-700"
           />
           <span>Fill</span>
         </label>
@@ -1378,59 +3675,620 @@ export function PdfAnnotateModal({
 
       {/* Text formatting */}
       {tool === "text" && (
-        <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Font family pills */}
+          <div
+            className="flex rounded-lg border border-zinc-200 bg-white p-0.5"
+            role="group"
+            aria-label="Text font family"
+          >
+            {TEXT_FONT_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={textFontFamily === opt.value}
+                onClick={() => {
+                  setTextFontFamily(opt.value);
+                  if (selectedTextId) updateSelectedText({ fontFamily: opt.value });
+                }}
+                style={{ fontFamily: opt.cssFamily }}
+                className={cn(
+                  "rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                  textFontFamily === opt.value
+                    ? "bg-emerald-700 text-white"
+                    : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Bold / Italic */}
+          <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+            <button
+              type="button"
+              aria-pressed={textBold}
+              onClick={() => {
+                const next = !textBold;
+                setTextBold(next);
+                if (selectedTextId) updateSelectedText({ bold: next });
+              }}
+              title="Bold text"
+              className={cn(
+                "inline-flex h-6 w-7 items-center justify-center rounded-md",
+                textBold
+                  ? "bg-emerald-700 text-white"
+                  : "text-zinc-600 hover:bg-zinc-100"
+              )}
+            >
+              <Bold className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              aria-pressed={textItalic}
+              onClick={() => {
+                const next = !textItalic;
+                setTextItalic(next);
+                if (selectedTextId) updateSelectedText({ italic: next });
+              }}
+              title="Italic text"
+              className={cn(
+                "inline-flex h-6 w-7 items-center justify-center rounded-md",
+                textItalic
+                  ? "bg-emerald-700 text-white"
+                  : "text-zinc-600 hover:bg-zinc-100"
+              )}
+            >
+              <Italic className="h-3 w-3" />
+            </button>
+          </div>
+
+          {/* Text alignment */}
+          <div
+            className="flex rounded-lg border border-zinc-200 bg-white p-0.5"
+            role="group"
+            aria-label="Text alignment"
+          >
+            {(
+              [
+                { value: "left", label: "Align left", Icon: AlignLeft },
+                { value: "center", label: "Align center", Icon: AlignCenter },
+                { value: "right", label: "Align right", Icon: AlignRight },
+              ] as const
+            ).map(({ value, label, Icon }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={textAlign === value}
+                aria-label={label}
+                title={label}
+                onClick={() => {
+                  setTextAlign(value);
+                  if (selectedTextId) updateSelectedText({ align: value });
+                }}
+                className={cn(
+                  "inline-flex h-6 w-6 items-center justify-center rounded-md",
+                  textAlign === value
+                    ? "bg-emerald-700 text-white"
+                    : "text-zinc-600 hover:bg-zinc-100"
+                )}
+              >
+                <Icon className="h-3 w-3" />
+              </button>
+            ))}
+          </div>
+
+          {/* Text background box toggle */}
+          <div
+            className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-1.5 py-0.5"
+            role="group"
+            aria-label="Text highlight box"
+          >
+            {TEXT_BG_OPTIONS.map((bg) => (
+              <button
+                key={bg.label}
+                type="button"
+                title={bg.label}
+                aria-label={bg.label}
+                aria-pressed={textBgColor === bg.value}
+                onClick={() => {
+                  setTextBgColor(bg.value);
+                  if (selectedTextId) {
+                    updateSelectedText({ bgColor: bg.value || undefined });
+                  }
+                }}
+                style={bg.value ? { backgroundColor: bg.value } : undefined}
+                className={cn(
+                  "inline-flex h-4 w-4 items-center justify-center rounded-full border text-[9px] font-bold transition-transform",
+                  bg.value
+                    ? "border-zinc-300"
+                    : "border-zinc-300 bg-white text-zinc-400",
+                  textBgColor === bg.value
+                    ? "scale-110 ring-2 ring-emerald-700 ring-offset-1"
+                    : "hover:scale-105"
+                )}
+              >
+                {!bg.value && "×"}
+              </button>
+            ))}
+          </div>
+
+          {/* LaTeX Equation button under Text tool */}
           <button
             type="button"
-            aria-pressed={textBold}
-            onClick={() => setTextBold((b) => !b)}
-            title="Bold text"
-            className={cn(
-              "inline-flex h-6 w-7 items-center justify-center rounded-md",
-              textBold
-                ? "bg-zinc-900 text-white"
-                : "text-zinc-600 hover:bg-zinc-100"
-            )}
+            onClick={() => handleOpenEquationModal()}
+            title="Insert LaTeX math equation"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-700/20 bg-emerald-50/90 px-2.5 text-[11px] font-medium text-emerald-900 transition-colors hover:border-emerald-300 hover:bg-emerald-100/80"
           >
-            <Bold className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            aria-pressed={textItalic}
-            onClick={() => setTextItalic((i) => !i)}
-            title="Italic text"
-            className={cn(
-              "inline-flex h-6 w-7 items-center justify-center rounded-md",
-              textItalic
-                ? "bg-zinc-900 text-white"
-                : "text-zinc-600 hover:bg-zinc-100"
-            )}
-          >
-            <Italic className="h-3 w-3" />
+            <Sigma className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+            <span>Equation (LaTeX)</span>
           </button>
         </div>
       )}
 
-      {/* Symbol picker */}
+      {/* Image attachment controls */}
+      {tool === "image" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => attachImageInputRef.current?.click()}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-emerald-700/20 bg-emerald-700 px-2.5 text-[11px] font-medium text-white shadow-2xs transition-colors hover:bg-emerald-800"
+          >
+            <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Add image</span>
+          </button>
+          <span className="rounded-md border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500">
+            or Ctrl+V
+          </span>
+
+          {selectedImageAnn && (
+            <div className="flex flex-wrap items-center gap-1.5 pl-1">
+              <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={handleRotateSelectedImage}
+                  title="Rotate 90° clockwise"
+                  aria-label="Rotate attached image 90 degrees"
+                  className="inline-flex h-6 w-7 items-center justify-center rounded-md text-zinc-700 hover:bg-zinc-100"
+                >
+                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={Boolean(selectedImageAnn.flipX)}
+                  onClick={() =>
+                    updateSelectedImage({ flipX: !selectedImageAnn.flipX })
+                  }
+                  title="Flip horizontal"
+                  aria-label="Flip image horizontally"
+                  className={cn(
+                    "inline-flex h-6 w-7 items-center justify-center rounded-md",
+                    selectedImageAnn.flipX
+                      ? "bg-emerald-700 text-white"
+                      : "text-zinc-700 hover:bg-zinc-100"
+                  )}
+                >
+                  <FlipHorizontal2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={Boolean(selectedImageAnn.flipY)}
+                  onClick={() =>
+                    updateSelectedImage({ flipY: !selectedImageAnn.flipY })
+                  }
+                  title="Flip vertical"
+                  aria-label="Flip image vertically"
+                  className={cn(
+                    "inline-flex h-6 w-7 items-center justify-center rounded-md",
+                    selectedImageAnn.flipY
+                      ? "bg-emerald-700 text-white"
+                      : "text-zinc-700 hover:bg-zinc-100"
+                  )}
+                >
+                  <FlipVertical2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleOpenCropModal}
+                title="Crop image"
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                <Crop className="h-3 w-3" aria-hidden="true" />
+                <span>Crop</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={bgRemovingImageId === selectedImageAnn.id}
+                onClick={() => void handleToggleSelectedImageBgRemoved()}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors disabled:opacity-60",
+                  selectedImageAnn.bgRemoved
+                    ? "border-emerald-700 bg-emerald-700 text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                )}
+              >
+                {bgRemovingImageId === selectedImageAnn.id ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <span>Removing…</span>
+                  </>
+                ) : selectedImageAnn.bgRemoved ? (
+                  <>
+                    <Undo2 className="h-3 w-3" aria-hidden="true" />
+                    <span>Restore BG</span>
+                  </>
+                ) : (
+                  <>
+                    <Eraser className="h-3 w-3" aria-hidden="true" />
+                    <span>Remove BG</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={Boolean(selectedImageAnn.grayscale)}
+                onClick={() =>
+                  updateSelectedImage({ grayscale: !selectedImageAnn.grayscale })
+                }
+                className={cn(
+                  "inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-medium transition-colors",
+                  selectedImageAnn.grayscale
+                    ? "border-emerald-700 bg-emerald-700 text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                )}
+              >
+                B&amp;W
+              </button>
+
+              <button
+                type="button"
+                aria-pressed={Boolean(selectedImageAnn.shadow)}
+                onClick={() =>
+                  updateSelectedImage({ shadow: !selectedImageAnn.shadow })
+                }
+                className={cn(
+                  "inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-medium transition-colors",
+                  selectedImageAnn.shadow
+                    ? "border-emerald-700 bg-emerald-700 text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                )}
+              >
+                Shadow
+              </button>
+
+              <div className="flex items-center gap-1.5 pl-1">
+                <span className="text-[11px] font-medium text-zinc-500">Opacity</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round((selectedImageAnn.opacity ?? 1) * 100)}
+                  onChange={(e) =>
+                    updateSelectedImage({ opacity: Number(e.target.value) / 100 })
+                  }
+                  aria-label="Attached image opacity"
+                  className="h-1 w-16 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+                />
+                <span className="w-8 text-[11px] font-medium tabular-nums text-zinc-700">
+                  {Math.round((selectedImageAnn.opacity ?? 1) * 100)}%
+                </span>
+              </div>
+
+              {selectedImageAnn.naturalWidth && selectedImageAnn.naturalHeight && (
+                <button
+                  type="button"
+                  onClick={handleResetSelectedImageRatio}
+                  title="Restore original aspect ratio"
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[10px] font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>Reset ratio</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Table insertion & editing controls */}
+      {tool === "table" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-0.5 text-[11px]">
+            <input
+              type="number"
+              min={1}
+              max={12}
+              value={tableRowsInput}
+              onChange={(e) =>
+                setTableRowsInput(Math.max(1, Math.min(12, Number(e.target.value) || 1)))
+              }
+              aria-label="Table rows"
+              className="w-9 text-center tabular-nums text-zinc-900 focus:outline-none"
+            />
+            <span className="text-zinc-400">×</span>
+            <input
+              type="number"
+              min={1}
+              max={8}
+              value={tableColsInput}
+              onChange={(e) =>
+                setTableColsInput(Math.max(1, Math.min(8, Number(e.target.value) || 1)))
+              }
+              aria-label="Table columns"
+              className="w-9 text-center tabular-nums text-zinc-900 focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleInsertTable}
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-emerald-700 px-2.5 text-[11px] font-medium text-white shadow-2xs hover:bg-emerald-800"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Insert table</span>
+          </button>
+
+          {selectedTableAnn && (
+            <div className="flex flex-wrap items-center gap-1.5 pl-1">
+              <div className="flex items-center rounded-lg border border-zinc-200 bg-white p-0.5 text-[10px] font-medium">
+                <button
+                  type="button"
+                  onClick={() => handleModifyTableSize(selectedTableAnn.id, 1, 0)}
+                  className="rounded px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100"
+                >
+                  +Row
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedTableAnn.rows <= 1}
+                  onClick={() => handleModifyTableSize(selectedTableAnn.id, -1, 0)}
+                  className="rounded px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-35"
+                >
+                  -Row
+                </button>
+                <span className="mx-0.5 h-3 w-px bg-zinc-200" />
+                <button
+                  type="button"
+                  onClick={() => handleModifyTableSize(selectedTableAnn.id, 0, 1)}
+                  className="rounded px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100"
+                >
+                  +Col
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedTableAnn.cols <= 1}
+                  onClick={() => handleModifyTableSize(selectedTableAnn.id, 0, -1)}
+                  className="rounded px-1.5 py-0.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-35"
+                >
+                  -Col
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-pressed={selectedTableAnn.headerRow !== false}
+                onClick={() =>
+                  updateSelectedTable({ headerRow: selectedTableAnn.headerRow === false })
+                }
+                className={cn(
+                  "inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-medium",
+                  selectedTableAnn.headerRow !== false
+                    ? "border-emerald-700 bg-emerald-700 text-white"
+                    : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                )}
+              >
+                Header
+              </button>
+              <input
+                type="color"
+                value={selectedTableAnn.color || "#0f766e"}
+                onChange={(e) => updateSelectedTable({ color: e.target.value })}
+                title="Table border & header color"
+                aria-label="Table border color"
+                className="h-7 w-7 cursor-pointer rounded-md border border-zinc-200 bg-white p-0.5"
+              />
+              <button
+                type="button"
+                onClick={() => setEditingTableId(selectedTableAnn.id)}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                <Pencil className="h-3 w-3" aria-hidden="true" />
+                <span>Edit cells</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 3D STEM objects picker & controls */}
+      {tool === "object3d" && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-zinc-200 bg-white p-0.5">
+            {STEM_3D_OPTIONS.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                title={`Insert ${item.label} (${item.topic})`}
+                onClick={() => handleInsertObject3D(item.value)}
+                className="rounded-md px-2 py-1 text-[11px] font-medium text-zinc-700 transition-colors hover:bg-emerald-50 hover:text-emerald-900"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {selectedObject3DAnn && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRotatingObject3DId(selectedObject3DAnn.id)}
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 text-[11px] font-medium text-white shadow-2xs hover:bg-emerald-800"
+              >
+                <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Rotate 3D</span>
+              </button>
+              {selectedObject3DAnn.shape !== "axes" && (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(selectedObject3DAnn.wireframe)}
+                    onClick={() =>
+                      updateSelectedObject3D({
+                        wireframe: !selectedObject3DAnn.wireframe,
+                      })
+                    }
+                    className={cn(
+                      "inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-medium",
+                      selectedObject3DAnn.wireframe
+                        ? "border-emerald-700 bg-emerald-700 text-white"
+                        : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                    )}
+                  >
+                    Wireframe
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={Boolean(selectedObject3DAnn.showHiddenEdges)}
+                    onClick={() =>
+                      updateSelectedObject3D({
+                        showHiddenEdges: !selectedObject3DAnn.showHiddenEdges,
+                      })
+                    }
+                    className={cn(
+                      "inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-medium",
+                      selectedObject3DAnn.showHiddenEdges
+                        ? "border-emerald-700 bg-emerald-700 text-white"
+                        : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                    )}
+                  >
+                    Back edges
+                  </button>
+                  <input
+                    type="color"
+                    value={selectedObject3DAnn.color || "#0f766e"}
+                    onChange={(e) =>
+                      updateSelectedObject3D({ color: e.target.value })
+                    }
+                    title="3D model color"
+                    aria-label="3D model color"
+                    className="h-7 w-7 cursor-pointer rounded-md border border-zinc-200 bg-white p-0.5"
+                  />
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Symbol picker (8 basic + Show all button for Math, Greek & Science symbols) */}
       {tool === "symbol" && (
-        <div className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white p-0.5">
-          {SYMBOL_OPTIONS.map((sym) => (
+        <div className="relative flex items-center gap-1">
+          <div className="flex items-center gap-1 rounded-lg border border-zinc-200 bg-white p-0.5">
+            {SYMBOL_OPTIONS.filter((s) => s.category === "basic").map((sym) => (
+              <button
+                key={sym.value}
+                type="button"
+                title={sym.label}
+                aria-label={sym.label}
+                aria-pressed={selectedSymbol === sym.value}
+                onClick={() => {
+                  setSelectedSymbol(sym.value);
+                  if (selectedSymbolId) updateSelectedSymbol({ symbol: sym.value });
+                }}
+                className={cn(
+                  "inline-flex h-7 w-7 items-center justify-center rounded-md text-sm font-semibold transition-colors",
+                  selectedSymbol === sym.value
+                    ? "bg-emerald-700 text-white"
+                    : "text-zinc-700 hover:bg-zinc-100"
+                )}
+              >
+                {sym.glyph}
+              </button>
+            ))}
             <button
-              key={sym.value}
               type="button"
-              title={sym.label}
-              aria-label={sym.label}
-              aria-pressed={selectedSymbol === sym.value}
-              onClick={() => setSelectedSymbol(sym.value)}
+              aria-expanded={showAllSymbols}
+              onClick={() => setShowAllSymbols((prev) => !prev)}
               className={cn(
-                "inline-flex h-7 w-7 items-center justify-center rounded-md text-sm font-semibold transition-colors",
-                selectedSymbol === sym.value
-                  ? "bg-zinc-900 text-white"
-                  : "text-zinc-700 hover:bg-zinc-100"
+                "ml-0.5 inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors",
+                showAllSymbols
+                  ? "border-emerald-700 bg-emerald-700 text-white"
+                  : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100"
               )}
             >
-              {sym.glyph}
+              <span>Show all</span>
+              <ChevronDown
+                className={cn(
+                  "h-3 w-3 transition-transform",
+                  showAllSymbols && "rotate-180"
+                )}
+                aria-hidden="true"
+              />
             </button>
-          ))}
+          </div>
+
+          {showAllSymbols && (
+            <div
+              role="dialog"
+              aria-label="All mathematical and scientific symbols"
+              className="absolute right-0 top-full z-50 mt-2 max-h-[360px] w-[340px] sm:w-[400px] overflow-y-auto rounded-2xl border border-zinc-200/90 bg-white p-3.5 shadow-2xl shadow-zinc-950/15"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-zinc-800">
+                  Math &amp; Scientific Symbols
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllSymbols(false)}
+                  aria-label="Close symbols menu"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {(
+                [
+                  { id: "math", title: "Math & Logic" },
+                  { id: "greek", title: "Greek Letters" },
+                  { id: "science", title: "Science & Sets" },
+                ] as const
+              ).map((group) => (
+                <div key={group.id} className="mb-3 last:mb-0">
+                  <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                    {group.title}
+                  </p>
+                  <div className="grid grid-cols-8 gap-1">
+                    {SYMBOL_OPTIONS.filter((s) => s.category === group.id).map((sym) => (
+                      <button
+                        key={sym.value}
+                        type="button"
+                        title={sym.label}
+                        aria-label={sym.label}
+                        aria-pressed={selectedSymbol === sym.value}
+                        onClick={() => {
+                          setSelectedSymbol(sym.value);
+                          if (selectedSymbolId) updateSelectedSymbol({ symbol: sym.value });
+                          setShowAllSymbols(false);
+                        }}
+                        className={cn(
+                          "inline-flex h-8 items-center justify-center rounded-md border text-base font-medium transition-colors",
+                          selectedSymbol === sym.value
+                            ? "border-emerald-700 bg-emerald-700 text-white"
+                            : "border-zinc-200/70 bg-zinc-50/70 text-zinc-800 hover:border-emerald-300 hover:bg-emerald-50"
+                        )}
+                      >
+                        {sym.glyph}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1450,7 +4308,7 @@ export function PdfAnnotateModal({
                 className={cn(
                   "h-4 w-4 rounded-full border border-zinc-300 transition-transform",
                   blankBgColor.toLowerCase() === c.value.toLowerCase()
-                    ? "ring-2 ring-zinc-900 ring-offset-1 scale-105"
+                    ? "ring-2 ring-emerald-700 ring-offset-1 scale-105"
                     : "hover:scale-110"
                 )}
               />
@@ -1493,7 +4351,7 @@ export function PdfAnnotateModal({
                   className={cn(
                     "rounded-md px-2 py-1 text-[11px] font-medium capitalize transition-colors",
                     activeOrient === orient
-                      ? "bg-zinc-900 text-white"
+                      ? "bg-emerald-700 text-white"
                       : "text-zinc-600 hover:text-zinc-900"
                   )}
                 >
@@ -1607,14 +4465,14 @@ export function PdfAnnotateModal({
       aria-labelledby="annotate-pdf-title"
       className={cn(
         "fixed inset-0 z-50 flex flex-col",
-        isFullscreen ? "bg-zinc-900" : "bg-zinc-950/75 backdrop-blur-xs"
+        isFullscreen ? "bg-zinc-950" : "bg-zinc-950/55 backdrop-blur-sm"
       )}
     >
       {/* Top Bar (hidden in full-screen mode) */}
       {!isFullscreen && (
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 py-2.5 shadow-xs">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 bg-[#f8faf9] px-4 py-2.5 shadow-2xs">
           <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-700 to-teal-700 text-white shadow-xs">
               <PenTool className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
@@ -1699,6 +4557,24 @@ export function PdfAnnotateModal({
               <FilePlus2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Blank page</span>
             </button>
+
+            <button
+              type="button"
+              onClick={handleDeleteCurrentPage}
+              title="Delete current page"
+              aria-label="Delete current page"
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                confirmDeletePage
+                  ? "border-rose-500 bg-rose-600 text-white hover:bg-rose-700"
+                  : "border-zinc-200 bg-white text-zinc-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+              )}
+            >
+              <FileMinus2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">
+                {confirmDeletePage ? "Confirm?" : "Delete page"}
+              </span>
+            </button>
           </div>
 
           {/* History, Fullscreen & Done */}
@@ -1707,7 +4583,7 @@ export function PdfAnnotateModal({
               type="button"
               disabled={currentAnnotations.length === 0}
               onClick={handleUndo}
-              title="Undo"
+              title="Undo (Ctrl+Z)"
               aria-label="Undo last annotation"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 hover:bg-zinc-50 disabled:opacity-35"
             >
@@ -1717,7 +4593,7 @@ export function PdfAnnotateModal({
               type="button"
               disabled={!canRedo}
               onClick={handleRedo}
-              title="Redo"
+              title="Redo (Ctrl+Y)"
               aria-label="Redo annotation"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 hover:bg-zinc-50 disabled:opacity-35"
             >
@@ -1746,7 +4622,7 @@ export function PdfAnnotateModal({
             <button
               type="button"
               onClick={handleClose}
-              className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-xs font-medium text-white hover:bg-zinc-800"
+              className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 px-3.5 text-xs font-medium text-white shadow-xs hover:from-emerald-800 hover:to-teal-800"
             >
               <Check className="h-3.5 w-3.5" />
               <span>Done</span>
@@ -1757,7 +4633,7 @@ export function PdfAnnotateModal({
 
       {/* Docked toolbar in normal mode */}
       {!isFullscreen && (
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-b border-zinc-200 bg-zinc-50 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-b border-zinc-200/80 bg-white px-3 py-2">
           {toolbarControls}
         </div>
       )}
@@ -1767,7 +4643,7 @@ export function PdfAnnotateModal({
         <div
           ref={floatingBarRef}
           style={{ left: floatingPos.x, top: floatingPos.y }}
-          className="fixed z-40 max-w-[calc(100vw-16px)] rounded-2xl border border-zinc-200/90 bg-white/95 shadow-2xl backdrop-blur-md"
+          className="fixed z-40 max-w-[calc(100vw-16px)] rounded-2xl border border-zinc-200/90 bg-[#f8faf9]/95 shadow-2xl shadow-zinc-950/20 backdrop-blur-md"
         >
           {/* Drag Handle + Quick Controls Row */}
           <div className="flex items-center justify-between gap-2 border-b border-zinc-100 px-2.5 py-1.5">
@@ -1857,9 +4733,27 @@ export function PdfAnnotateModal({
               </button>
               <button
                 type="button"
+                onClick={handleDeleteCurrentPage}
+                title={confirmDeletePage ? "Click again to delete page" : "Delete current page"}
+                aria-label="Delete current page"
+                className={cn(
+                  "inline-flex h-6 items-center justify-center rounded-md transition-colors",
+                  confirmDeletePage
+                    ? "bg-rose-600 px-1.5 text-[10px] font-medium text-white hover:bg-rose-700"
+                    : "w-6 text-zinc-600 hover:bg-rose-50 hover:text-rose-600"
+                )}
+              >
+                {confirmDeletePage ? (
+                  <span>Del?</span>
+                ) : (
+                  <FileMinus2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
                 disabled={currentAnnotations.length === 0}
                 onClick={handleUndo}
-                title="Undo"
+                title="Undo (Ctrl+Z)"
                 aria-label="Undo"
                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 disabled:opacity-35"
               >
@@ -1869,7 +4763,7 @@ export function PdfAnnotateModal({
                 type="button"
                 disabled={!canRedo}
                 onClick={handleRedo}
-                title="Redo"
+                title="Redo (Ctrl+Y)"
                 aria-label="Redo"
                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 disabled:opacity-35"
               >
@@ -1924,7 +4818,7 @@ export function PdfAnnotateModal({
               <button
                 type="button"
                 onClick={handleClose}
-                className="inline-flex h-6 items-center gap-1 rounded-md bg-zinc-900 px-2 text-[10px] font-medium text-white hover:bg-zinc-800"
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-700 px-2 text-[10px] font-medium text-white hover:bg-emerald-800"
               >
                 <Check className="h-3 w-3" />
                 <span>Done</span>
@@ -1949,7 +4843,7 @@ export function PdfAnnotateModal({
         onPointerUp={handleStagePointerUp}
         onPointerCancel={handleStagePointerUp}
         className={cn(
-          "relative flex flex-1 overflow-auto bg-zinc-200/90",
+          "relative flex flex-1 overflow-auto bg-[#eef1f0]",
           isPanning
             ? "cursor-grabbing select-none"
             : isPanMode
@@ -1957,7 +4851,7 @@ export function PdfAnnotateModal({
             : ""
         )}
       >
-        <div className={cn("m-auto", isFullscreen ? "p-3" : "p-6")}>
+        <div className={cn("m-auto", isFullscreen ? "p-6" : "p-12")}>
           <div
             ref={pageContainerRef}
             style={{
@@ -1965,7 +4859,7 @@ export function PdfAnnotateModal({
               height: layout.displayH,
               backgroundColor: isBlankPage ? blankBgColor : "#ffffff",
             }}
-            className="relative shrink-0 overflow-hidden rounded-sm shadow-2xl ring-1 ring-black/15"
+            className="relative shrink-0 rounded-sm shadow-2xl ring-1 ring-black/15"
           >
           {/* Underlying PDF image preview matching pdf-generator.ts (skipped on blank pages) */}
           {!isBlankPage && (
@@ -2064,36 +4958,51 @@ export function PdfAnnotateModal({
           {/* Keep footer reserve reference active */}
           <span className="sr-only">{footerReserve}</span>
 
-          {/* Interactive annotation canvas */}
-          <canvas
-            ref={canvasRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            onPointerLeave={() => {
-              laserCursorRef.current = null;
-              hideEraserCursorEl();
-              if (tool === "laser") ensureLaserLoop();
-            }}
-            className={cn(
-              "absolute inset-0 z-10 h-full w-full touch-none",
-              isPanning
-                ? "cursor-grabbing"
-                : isPanMode
-                ? "cursor-grab"
-                : tool === "laser" || tool === "eraser"
-                ? "cursor-none"
-                : tool === "text"
-                ? "cursor-text"
-                : tool === "symbol"
-                ? "cursor-copy"
-                : "cursor-crosshair"
-            )}
-          />
+          {/* Interactive annotation canvas (extends into surrounding workspace bleed so objects stay visible beyond page edges) */}
+          {(() => {
+            const bleed = getCanvasBleed(layout);
+            return (
+              <canvas
+                ref={canvasRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                onPointerLeave={() => {
+                  laserCursorRef.current = null;
+                  hideEraserCursorEl();
+                  if (tool === "laser") ensureLaserLoop();
+                }}
+                style={{
+                  left: -bleed.x,
+                  top: -bleed.y,
+                  width: layout.displayW + bleed.x * 2,
+                  height: layout.displayH + bleed.y * 2,
+                }}
+                className={cn(
+                  "absolute z-10 touch-none",
+                  isPanning
+                    ? "cursor-grabbing"
+                    : isPanMode
+                    ? "cursor-grab"
+                    : objectEraseTargetId
+                    ? "cursor-none"
+                    : tool === "laser" || tool === "eraser"
+                    ? "cursor-none"
+                    : tool === "text"
+                    ? "cursor-text"
+                    : tool === "image"
+                    ? "cursor-default"
+                    : tool === "symbol"
+                    ? "cursor-copy"
+                    : "cursor-crosshair"
+                )}
+              />
+            );
+          })()}
 
           {/* GPU-composited zero-lag eraser size ring cursor */}
-          {tool === "eraser" && (
+          {(tool === "eraser" || objectEraseTargetId) && (
             <div
               ref={eraserCursorElRef}
               aria-hidden="true"
@@ -2102,12 +5011,18 @@ export function PdfAnnotateModal({
                 top: 0,
                 opacity: 0,
                 willChange: "transform",
-                width: Math.max(8, eraserSize * displayScale),
-                height: Math.max(8, eraserSize * displayScale),
+                width: Math.max(
+                  8,
+                  (objectEraseTargetId ? objectEraseSize : eraserSize) * displayScale
+                ),
+                height: Math.max(
+                  8,
+                  (objectEraseTargetId ? objectEraseSize : eraserSize) * displayScale
+                ),
               }}
               className={cn(
                 "pointer-events-none absolute z-[16] rounded-full border-2",
-                eraserMode === "brush"
+                objectEraseTargetId || eraserMode === "brush"
                   ? "border-zinc-900/75 bg-white/35"
                   : "border-dashed border-rose-500 bg-rose-500/10"
               )}
@@ -2121,19 +5036,1059 @@ export function PdfAnnotateModal({
             className="pointer-events-none absolute inset-0 z-[15] h-full w-full"
           />
 
-          {/* Floating inline text editor when placing text */}
+          {/* Hidden file input for attaching images inside PDFs */}
+          <input
+            ref={attachImageInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            multiple
+            className="sr-only"
+            aria-label="Attach images to current page"
+            onChange={(e) => {
+              const files = e.target.files ? Array.from(e.target.files) : [];
+              if (files.length > 0) {
+                void attachImageFiles(files);
+              }
+              e.target.value = "";
+            }}
+          />
+
+          {/* Interactive object-erase floating banner when erasing a portion of a selected image/shape/symbol */}
+          {objectEraseTargetId && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="fixed bottom-16 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-zinc-200/90 bg-white/95 px-3.5 py-2 text-xs shadow-xl backdrop-blur-md"
+            >
+              <Eraser className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+              <span className="font-medium text-zinc-800">
+                Erasing portion of selected item
+              </span>
+              <input
+                type="range"
+                min={4}
+                max={64}
+                step={2}
+                value={objectEraseSize}
+                onChange={(e) => setObjectEraseSize(Number(e.target.value))}
+                aria-label="Object eraser brush size"
+                className="h-1 w-20 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+              />
+              <span className="w-7 text-[11px] tabular-nums text-zinc-600">
+                {objectEraseSize}pt
+              </span>
+              <button
+                type="button"
+                onClick={() => handleClearObjectEraseMasks(objectEraseTargetId)}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100"
+              >
+                <Undo2 className="h-3 w-3" aria-hidden="true" />
+                <span>Restore</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setObjectEraseTargetId(null)}
+                className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-700 px-2.5 text-[11px] font-medium text-white hover:bg-emerald-800"
+              >
+                <Check className="h-3 w-3" aria-hidden="true" />
+                <span>Done</span>
+              </button>
+            </div>
+          )}
+
+          {/* Interactive 8-handle selection box for moving & freely resizing attached images */}
+          {selectedImageAnn && tool === "image" && objectEraseTargetId !== selectedImageAnn.id && (() => {
+            const isOutside = isBoxOutsidePage(
+              selectedImageAnn.position.x,
+              selectedImageAnn.position.y,
+              selectedImageAnn.width,
+              selectedImageAnn.height
+            );
+            const nearTop = selectedImageAnn.position.y < 0.08;
+            const nearRight = selectedImageAnn.position.x > 0.62;
+            const widthPct = Math.round(selectedImageAnn.width * 100);
+            const heightPct = Math.round(selectedImageAnn.height * 100);
+            return (
+              <div
+                style={{
+                  left: `${selectedImageAnn.position.x * 100}%`,
+                  top: `${selectedImageAnn.position.y * 100}%`,
+                  width: `${selectedImageAnn.width * 100}%`,
+                  height: `${selectedImageAnn.height * 100}%`,
+                }}
+                onPointerDown={(e) => handleImageDragStart(e, "move")}
+                onPointerMove={handleImageDragMove}
+                onPointerUp={handleImageDragEnd}
+                onPointerCancel={handleImageDragEnd}
+                onDoubleClick={(e) => {
+                  if (selectedImageAnn.latex) {
+                    e.stopPropagation();
+                    handleOpenEquationModal(selectedImageAnn);
+                  }
+                }}
+                className={cn(
+                  "absolute z-[18] cursor-move select-none border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.03]"
+                )}
+                title={
+                  selectedImageAnn.latex
+                    ? "Drag to move · Drag corners/edges to resize · Double-click to edit LaTeX"
+                    : "Drag to move · Drag any corner or edge to resize freely (Shift + corner locks ratio)"
+                }
+              >
+                {/* Floating action pill */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex flex-col gap-1.5",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0 items-end" : "left-0 items-start"
+                  )}
+                >
+                  <div className="flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs">
+                    {selectedImageAnn.latex && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEquationModal(selectedImageAnn)}
+                        title="Edit LaTeX equation"
+                        aria-label="Edit LaTeX equation"
+                        className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-50 px-1.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <Sigma className="h-3 w-3" />
+                        <span>LaTeX</span>
+                      </button>
+                    )}
+                    <span className="px-1.5 text-[10px] font-medium tabular-nums text-zinc-500">
+                      {widthPct}%×{heightPct}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRotateSelectedImage}
+                      title="Rotate 90°"
+                      aria-label="Rotate image 90 degrees"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(selectedImageAnn.flipX)}
+                      onClick={() =>
+                        updateSelectedImage({ flipX: !selectedImageAnn.flipX })
+                      }
+                      title="Flip horizontal"
+                      aria-label="Flip image horizontally"
+                      className={cn(
+                        "inline-flex h-6 w-6 items-center justify-center rounded-md",
+                        selectedImageAnn.flipX
+                          ? "bg-emerald-700 text-white"
+                          : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                      )}
+                    >
+                      <FlipHorizontal2 className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(selectedImageAnn.flipY)}
+                      onClick={() =>
+                        updateSelectedImage({ flipY: !selectedImageAnn.flipY })
+                      }
+                      title="Flip vertical"
+                      aria-label="Flip image vertically"
+                      className={cn(
+                        "inline-flex h-6 w-6 items-center justify-center rounded-md",
+                        selectedImageAnn.flipY
+                          ? "bg-emerald-700 text-white"
+                          : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                      )}
+                    >
+                      <FlipVertical2 className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenCropModal}
+                      title="Crop image"
+                      aria-label="Crop selected image"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                    >
+                      <Crop className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bgRemovingImageId === selectedImageAnn.id}
+                      onClick={() => void handleToggleSelectedImageBgRemoved()}
+                      title={
+                        selectedImageAnn.bgRemoved
+                          ? "Restore original background"
+                          : "Remove background (AI)"
+                      }
+                      aria-label={
+                        selectedImageAnn.bgRemoved
+                          ? "Restore background"
+                          : "Remove background"
+                      }
+                      className={cn(
+                        "inline-flex h-6 w-6 items-center justify-center rounded-md disabled:opacity-60",
+                        selectedImageAnn.bgRemoved
+                          ? "bg-emerald-700 text-white"
+                          : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                      )}
+                    >
+                      {bgRemovingImageId === selectedImageAnn.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : selectedImageAnn.bgRemoved ? (
+                        <Undo2 className="h-3 w-3" />
+                      ) : (
+                        <Eraser className="h-3 w-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowImageAdjust(false);
+                        setObjectEraseTargetId(selectedImageAnn.id);
+                      }}
+                      title="Erase portion of this image"
+                      aria-label="Erase portion of selected image"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                    >
+                      <Eraser className="h-3 w-3" />
+                    </button>
+                    {selectedImageAnn.eraseMasks && selectedImageAnn.eraseMasks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleClearObjectEraseMasks(selectedImageAnn.id)}
+                        title="Restore erased portions"
+                        aria-label="Restore erased portions of image"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-expanded={showImageAdjust}
+                      onClick={() => setShowImageAdjust((prev) => !prev)}
+                      title="Adjust image (brightness, contrast, border, radius)"
+                      aria-label="Open image adjustments"
+                      className={cn(
+                        "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium transition-colors",
+                        showImageAdjust
+                          ? "bg-emerald-700 text-white"
+                          : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                      )}
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      <span>Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDuplicateSelectedImage}
+                      title="Duplicate image"
+                      aria-label="Duplicate selected image"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDeleteSelectedImage}
+                      title="Delete image (Delete)"
+                      aria-label="Delete selected image"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+
+                  {showImageAdjust && (
+                    <div className="w-[248px] rounded-xl border border-zinc-200/90 bg-white/98 p-3 text-[11px] shadow-xl shadow-zinc-950/15 backdrop-blur-md">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="font-semibold text-zinc-800">
+                          Image Adjustments
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleResetSelectedImageEdits}
+                          className="text-[10px] font-medium text-emerald-700 hover:underline"
+                        >
+                          Reset
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col gap-2">
+                        <label className="flex items-center justify-between gap-2">
+                          <span className="w-16 text-zinc-500">Brightness</span>
+                          <input
+                            type="range"
+                            min={50}
+                            max={150}
+                            step={5}
+                            value={selectedImageAnn.brightness ?? 100}
+                            onChange={(e) =>
+                              updateSelectedImage({
+                                brightness: Number(e.target.value),
+                              })
+                            }
+                            className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+                          />
+                          <span className="w-8 text-right tabular-nums text-zinc-700">
+                            {selectedImageAnn.brightness ?? 100}%
+                          </span>
+                        </label>
+
+                        <label className="flex items-center justify-between gap-2">
+                          <span className="w-16 text-zinc-500">Contrast</span>
+                          <input
+                            type="range"
+                            min={50}
+                            max={150}
+                            step={5}
+                            value={selectedImageAnn.contrast ?? 100}
+                            onChange={(e) =>
+                              updateSelectedImage({
+                                contrast: Number(e.target.value),
+                              })
+                            }
+                            className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+                          />
+                          <span className="w-8 text-right tabular-nums text-zinc-700">
+                            {selectedImageAnn.contrast ?? 100}%
+                          </span>
+                        </label>
+
+                        <label className="flex items-center justify-between gap-2">
+                          <span className="w-16 text-zinc-500">Opacity</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={Math.round((selectedImageAnn.opacity ?? 1) * 100)}
+                            onChange={(e) =>
+                              updateSelectedImage({
+                                opacity: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+                          />
+                          <span className="w-8 text-right tabular-nums text-zinc-700">
+                            {Math.round((selectedImageAnn.opacity ?? 1) * 100)}%
+                          </span>
+                        </label>
+
+                        <label className="flex items-center justify-between gap-2">
+                          <span className="w-16 text-zinc-500">Corners</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={50}
+                            step={2}
+                            value={selectedImageAnn.borderRadius ?? 0}
+                            onChange={(e) =>
+                              updateSelectedImage({
+                                borderRadius: Number(e.target.value),
+                              })
+                            }
+                            className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+                          />
+                          <span className="w-8 text-right tabular-nums text-zinc-700">
+                            {selectedImageAnn.borderRadius ?? 0}%
+                          </span>
+                        </label>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="w-16 text-zinc-500">Border</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={10}
+                            step={1}
+                            value={selectedImageAnn.borderWidth ?? 0}
+                            onChange={(e) =>
+                              updateSelectedImage({
+                                borderWidth: Number(e.target.value),
+                              })
+                            }
+                            className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
+                          />
+                          <input
+                            type="color"
+                            value={selectedImageAnn.borderColor || "#18181b"}
+                            onChange={(e) =>
+                              updateSelectedImage({ borderColor: e.target.value })
+                            }
+                            aria-label="Image border color"
+                            className="h-5 w-6 cursor-pointer rounded border border-zinc-200 bg-white p-0.5"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 border-t border-zinc-100 pt-2">
+                          <button
+                            type="button"
+                            aria-pressed={Boolean(selectedImageAnn.grayscale)}
+                            onClick={() =>
+                              updateSelectedImage({
+                                grayscale: !selectedImageAnn.grayscale,
+                              })
+                            }
+                            className={cn(
+                              "flex-1 rounded-md border py-1 text-[10px] font-medium transition-colors",
+                              selectedImageAnn.grayscale
+                                ? "border-emerald-700 bg-emerald-700 text-white"
+                                : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100"
+                            )}
+                          >
+                            B&amp;W
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={Boolean(selectedImageAnn.shadow)}
+                            onClick={() =>
+                              updateSelectedImage({
+                                shadow: !selectedImageAnn.shadow,
+                              })
+                            }
+                            className={cn(
+                              "flex-1 rounded-md border py-1 text-[10px] font-medium transition-colors",
+                              selectedImageAnn.shadow
+                                ? "border-emerald-700 bg-emerald-700 text-white"
+                                : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100"
+                            )}
+                          >
+                            Shadow
+                          </button>
+                          {selectedImageAnn.naturalWidth &&
+                            selectedImageAnn.naturalHeight && (
+                              <button
+                                type="button"
+                                onClick={handleResetSelectedImageRatio}
+                                className="flex-1 rounded-md border border-zinc-200 bg-zinc-50 py-1 text-[10px] font-medium text-zinc-700 hover:bg-zinc-100"
+                              >
+                                Fit ratio
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 4 corner + 4 edge free-resize handles */}
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "n", cls: "left-1/2 -top-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "e", cls: "-right-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "s", cls: "left-1/2 -bottom-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "w", cls: "-left-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize image from ${handle} handle`}
+                    onPointerDown={(e) => handleImageDragStart(e, "resize", handle)}
+                    onPointerMove={handleImageDragMove}
+                    onPointerUp={handleImageDragEnd}
+                    onPointerCancel={handleImageDragEnd}
+                    className={cn(
+                      "absolute border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-115",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
+
+          {/* Interactive 8-handle selection box for moving, resizing & orbiting 3D STEM objects */}
+          {selectedObject3DAnn && tool === "object3d" && objectEraseTargetId !== selectedObject3DAnn.id && (() => {
+            const isOutside = isBoxOutsidePage(
+              selectedObject3DAnn.position.x,
+              selectedObject3DAnn.position.y,
+              selectedObject3DAnn.width,
+              selectedObject3DAnn.height
+            );
+            const nearTop = selectedObject3DAnn.position.y < 0.08;
+            const nearRight = selectedObject3DAnn.position.x > 0.6;
+            const label =
+              STEM_3D_OPTIONS.find((s) => s.value === selectedObject3DAnn.shape)?.label ??
+              "3D";
+            return (
+              <div
+                style={{
+                  left: `${selectedObject3DAnn.position.x * 100}%`,
+                  top: `${selectedObject3DAnn.position.y * 100}%`,
+                  width: `${selectedObject3DAnn.width * 100}%`,
+                  height: `${selectedObject3DAnn.height * 100}%`,
+                }}
+                onPointerDown={(e) => handleObject3DDragStart(e, "move")}
+                onPointerMove={handleObject3DDragMove}
+                onPointerUp={handleObject3DDragEnd}
+                onPointerCancel={handleObject3DDragEnd}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setRotatingObject3DId(selectedObject3DAnn.id);
+                }}
+                className={cn(
+                  "absolute z-[18] cursor-move select-none border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.02]"
+                )}
+                title="Drag to move · Drag corners/edges to resize · Double-click to rotate in 3D"
+              >
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0" : "left-0"
+                  )}
+                >
+                  <span className="px-1.5 text-[10px] font-medium text-zinc-500">
+                    {label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRotatingObject3DId(selectedObject3DAnn.id)}
+                    title="Rotate 3D model (double-click)"
+                    aria-label="Rotate 3D model"
+                    className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-50 px-1.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Box className="h-3 w-3" />
+                    <span>3D</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setObjectEraseTargetId(selectedObject3DAnn.id)}
+                    title="Erase portion of 3D object"
+                    aria-label="Erase portion of 3D object"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Eraser className="h-3 w-3" />
+                  </button>
+                  {selectedObject3DAnn.eraseMasks &&
+                    selectedObject3DAnn.eraseMasks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleClearObjectEraseMasks(selectedObject3DAnn.id)
+                        }
+                        title="Restore erased portions"
+                        aria-label="Restore erased portions of 3D object"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelectedObject3D}
+                    title="Duplicate 3D object"
+                    aria-label="Duplicate selected 3D object"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedObject3D}
+                    title="Delete 3D object (Delete)"
+                    aria-label="Delete selected 3D object"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "n", cls: "left-1/2 -top-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "e", cls: "-right-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "s", cls: "left-1/2 -bottom-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "w", cls: "-left-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize 3D object from ${handle} handle`}
+                    onPointerDown={(e) => handleObject3DDragStart(e, "resize", handle)}
+                    onPointerMove={handleObject3DDragMove}
+                    onPointerUp={handleObject3DDragEnd}
+                    onPointerCancel={handleObject3DDragEnd}
+                    className={cn(
+                      "absolute border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-115",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
+
+          {/* Interactive 8-handle selection box for moving & freely resizing tables */}
+          {selectedTableAnn && tool === "table" && objectEraseTargetId !== selectedTableAnn.id && (() => {
+            const isOutside = isBoxOutsidePage(
+              selectedTableAnn.position.x,
+              selectedTableAnn.position.y,
+              selectedTableAnn.width,
+              selectedTableAnn.height
+            );
+            const nearTop = selectedTableAnn.position.y < 0.08;
+            const nearRight = selectedTableAnn.position.x > 0.6;
+            return (
+              <div
+                style={{
+                  left: `${selectedTableAnn.position.x * 100}%`,
+                  top: `${selectedTableAnn.position.y * 100}%`,
+                  width: `${selectedTableAnn.width * 100}%`,
+                  height: `${selectedTableAnn.height * 100}%`,
+                }}
+                onPointerDown={(e) => handleTableDragStart(e, "move")}
+                onPointerMove={handleTableDragMove}
+                onPointerUp={handleTableDragEnd}
+                onPointerCancel={handleTableDragEnd}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setEditingTableId(selectedTableAnn.id);
+                }}
+                className={cn(
+                  "absolute z-[18] cursor-move select-none border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.02]"
+                )}
+                title="Drag to move · Drag corners/edges to resize freely · Double-click to edit cells"
+              >
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0" : "left-0"
+                  )}
+                >
+                  <span className="px-1.5 text-[10px] font-medium tabular-nums text-zinc-500">
+                    {selectedTableAnn.rows}×{selectedTableAnn.cols}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditingTableId(selectedTableAnn.id)}
+                    title="Edit cells (double-click)"
+                    aria-label="Edit table cells"
+                    className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-50 px-1.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setObjectEraseTargetId(selectedTableAnn.id)}
+                    title="Erase portion of table"
+                    aria-label="Erase portion of table"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Eraser className="h-3 w-3" />
+                  </button>
+                  {selectedTableAnn.eraseMasks && selectedTableAnn.eraseMasks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleClearObjectEraseMasks(selectedTableAnn.id)}
+                      title="Restore erased portions"
+                      aria-label="Restore erased portions of table"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelectedTable}
+                    title="Duplicate table"
+                    aria-label="Duplicate selected table"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedTable}
+                    title="Delete table (Delete)"
+                    aria-label="Delete selected table"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "n", cls: "left-1/2 -top-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "e", cls: "-right-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "s", cls: "left-1/2 -bottom-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "w", cls: "-left-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize table from ${handle} handle`}
+                    onPointerDown={(e) => handleTableDragStart(e, "resize", handle)}
+                    onPointerMove={handleTableDragMove}
+                    onPointerUp={handleTableDragEnd}
+                    onPointerCancel={handleTableDragEnd}
+                    className={cn(
+                      "absolute border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-115",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
+
+          {/* Interactive 8-handle selection box for moving & freely resizing shapes */}
+          {selectedShapeAnn && isShapeTool && objectEraseTargetId !== selectedShapeAnn.id && (() => {
+            const box = getShapeAnnotationBox(selectedShapeAnn);
+            const isOutside = isBoxOutsidePage(box.x, box.y, box.w, box.h);
+            const nearTop = box.y < 0.08;
+            const nearRight = box.x > 0.62;
+            return (
+              <div
+                style={{
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${box.w * 100}%`,
+                  height: `${box.h * 100}%`,
+                }}
+                onPointerDown={(e) => handleShapeDragStart(e, "move")}
+                onPointerMove={handleShapeDragMove}
+                onPointerUp={handleShapeDragEnd}
+                onPointerCancel={handleShapeDragEnd}
+                className={cn(
+                  "absolute z-[18] cursor-move select-none border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.03]"
+                )}
+                title="Drag to move · Drag corners or edges to resize freely"
+              >
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0" : "left-0"
+                  )}
+                >
+                  <span className="px-1.5 text-[10px] font-medium capitalize text-zinc-500">
+                    {selectedShapeAnn.kind}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setObjectEraseTargetId(selectedShapeAnn.id)}
+                    title="Erase portion of this shape"
+                    aria-label="Erase portion of selected shape"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Eraser className="h-3 w-3" />
+                  </button>
+                  {selectedShapeAnn.eraseMasks && selectedShapeAnn.eraseMasks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleClearObjectEraseMasks(selectedShapeAnn.id)}
+                      title="Restore erased portions"
+                      aria-label="Restore erased portions of shape"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelectedShape}
+                    title="Duplicate shape"
+                    aria-label="Duplicate selected shape"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedShape}
+                    title="Delete shape (Delete)"
+                    aria-label="Delete selected shape"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "n", cls: "left-1/2 -top-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "e", cls: "-right-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "s", cls: "left-1/2 -bottom-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "w", cls: "-left-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize shape from ${handle} handle`}
+                    onPointerDown={(e) => handleShapeDragStart(e, "resize", handle)}
+                    onPointerMove={handleShapeDragMove}
+                    onPointerUp={handleShapeDragEnd}
+                    onPointerCancel={handleShapeDragEnd}
+                    className={cn(
+                      "absolute border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-115",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
+
+          {/* Interactive 4-corner selection box for moving & resizing symbols */}
+          {selectedSymbolAnn && tool === "symbol" && objectEraseTargetId !== selectedSymbolAnn.id && (() => {
+            const box = getSymbolAnnotationBox(selectedSymbolAnn, fit.pageWidth, fit.pageHeight);
+            const isOutside = isBoxOutsidePage(box.x, box.y, box.w, box.h);
+            const nearTop = box.y < 0.08;
+            const nearRight = box.x > 0.65;
+            return (
+              <div
+                style={{
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${box.w * 100}%`,
+                  height: `${box.h * 100}%`,
+                }}
+                onPointerDown={(e) => handleSymbolDragStart(e, "move")}
+                onPointerMove={handleSymbolDragMove}
+                onPointerUp={handleSymbolDragEnd}
+                onPointerCancel={handleSymbolDragEnd}
+                className={cn(
+                  "absolute z-[18] cursor-move select-none rounded-sm border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.04]"
+                )}
+                title="Drag to move · Drag corners to resize"
+              >
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0" : "left-0"
+                  )}
+                >
+                  <span className="px-1.5 text-[10px] font-medium tabular-nums text-zinc-500">
+                    {Math.round(selectedSymbolAnn.size)}pt
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setObjectEraseTargetId(selectedSymbolAnn.id)}
+                    title="Erase portion of this symbol"
+                    aria-label="Erase portion of selected symbol"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Eraser className="h-3 w-3" />
+                  </button>
+                  {selectedSymbolAnn.eraseMasks && selectedSymbolAnn.eraseMasks.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleClearObjectEraseMasks(selectedSymbolAnn.id)}
+                      title="Restore erased portions"
+                      aria-label="Restore erased portions of symbol"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-emerald-700 hover:bg-emerald-50"
+                    >
+                      <Undo2 className="h-3 w-3" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelectedSymbol}
+                    title="Duplicate symbol"
+                    aria-label="Duplicate selected symbol"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedSymbol}
+                    title="Delete symbol (Delete)"
+                    aria-label="Delete selected symbol"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 cursor-nwse-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 cursor-nesw-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 cursor-nesw-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 cursor-nwse-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize symbol from ${handle} corner`}
+                    onPointerDown={(e) => handleSymbolDragStart(e, "resize", handle)}
+                    onPointerMove={handleSymbolDragMove}
+                    onPointerUp={handleSymbolDragEnd}
+                    onPointerCancel={handleSymbolDragEnd}
+                    className={cn(
+                      "absolute h-3 w-3 rounded-full border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-125",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
+
+          {/* Interactive selection box for moving, resizing, and editing placed text */}
+          {selectedTextAnn && !pendingText && tool === "text" && (() => {
+            const box = measureTextAnnotationBox(
+              selectedTextAnn,
+              fit.pageWidth,
+              fit.pageHeight
+            );
+            const isOutside = isBoxOutsidePage(box.x, box.y, box.w, box.h);
+            const nearTop = box.y < 0.08;
+            const nearRight = box.x > 0.65;
+            return (
+              <div
+                style={{
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${box.w * 100}%`,
+                  height: `${box.h * 100}%`,
+                }}
+                onPointerDown={(e) => handleTextDragStart(e, "move")}
+                onPointerMove={handleTextDragMove}
+                onPointerUp={handleTextDragEnd}
+                onPointerCancel={handleTextDragEnd}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  handleStartEditSelectedText();
+                }}
+                className={cn(
+                  "group/txtsel absolute z-[18] cursor-move select-none rounded-sm border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.04]"
+                )}
+                title="Drag to move · Double-click to edit · Drag corners to resize"
+              >
+                {/* Floating action pill */}
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0" : "left-0"
+                  )}
+                >
+                  <span className="px-1.5 text-[10px] font-medium tabular-nums text-zinc-500">
+                    {Math.round(selectedTextAnn.size)}pt
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleStartEditSelectedText}
+                    title="Edit text (double-click)"
+                    aria-label="Edit selected text"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelectedText}
+                    title="Duplicate text"
+                    aria-label="Duplicate selected text"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedText}
+                    title="Delete text (Delete)"
+                    aria-label="Delete selected text"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {/* 4 corner resize handles */}
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 cursor-nwse-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 cursor-nesw-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 cursor-nesw-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 cursor-nwse-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize text from ${handle} corner`}
+                    onPointerDown={(e) => handleTextDragStart(e, "resize", handle)}
+                    onPointerMove={handleTextDragMove}
+                    onPointerUp={handleTextDragEnd}
+                    onPointerCancel={handleTextDragEnd}
+                    className={cn(
+                      "absolute h-3 w-3 rounded-full border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-125",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
+
+          {/* Floating inline text editor when placing or editing text */}
           {pendingText && (
             <div
               style={{
                 left: `${pendingText.position.x * 100}%`,
                 top: `${pendingText.position.y * 100}%`,
+                transform:
+                  pendingText.position.x > 0.7 ? "translateX(-100%)" : undefined,
               }}
-              className="absolute z-20 flex flex-col gap-1"
+              className="absolute z-30 flex flex-col gap-1"
             >
               <textarea
                 ref={textInputRef}
                 value={pendingText.value}
-                rows={1}
+                rows={Math.max(1, pendingText.value.split("\n").length)}
                 placeholder="Type text…"
                 onChange={(e) =>
                   setPendingText({ ...pendingText, value: e.target.value })
@@ -2152,16 +6107,20 @@ export function PdfAnnotateModal({
                   fontSize: Math.max(10, textSize * displayScale),
                   fontWeight: textBold ? 700 : 500,
                   fontStyle: textItalic ? "italic" : "normal",
+                  fontFamily: getTextFontCss(textFontFamily),
+                  textAlign,
+                  backgroundColor: textBgColor || "rgba(255,255,255,0.92)",
                 }}
-                className="min-w-[140px] max-w-[300px] resize rounded-md border border-zinc-400 bg-white/95 px-2 py-1 shadow-md focus:border-zinc-900 focus:outline-none"
+                className="min-w-[140px] max-w-[360px] resize rounded-md border border-emerald-500/80 px-2 py-1 shadow-md focus:border-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-100"
               />
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={commitPendingText}
-                  className="inline-flex h-6 items-center gap-1 rounded bg-zinc-900 px-2 text-[10px] font-medium text-white shadow-xs hover:bg-zinc-800"
+                  className="inline-flex h-6 items-center gap-1 rounded bg-emerald-700 px-2 text-[10px] font-medium text-white shadow-xs hover:bg-emerald-800"
                 >
-                  <Check className="h-3 w-3" /> Place
+                  <Check className="h-3 w-3" />{" "}
+                  {pendingText.editingId ? "Update" : "Place"}
                 </button>
                 <button
                   type="button"
@@ -2180,21 +6139,23 @@ export function PdfAnnotateModal({
 
       {/* Footer with Zoom bar & contextual hint (hidden in full-screen mode) */}
       {!isFullscreen && (
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200 bg-white px-4 py-2 text-[11px] text-zinc-500">
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-200/80 bg-[#f8faf9] px-4 py-2 text-[11px] text-zinc-500">
         <span className="hidden md:inline">
           {isPanMode
             ? "Drag anywhere to move around the page · Release Space or pick a tool to draw"
             : tool === "laser"
             ? "Laser pointer · Drawings glow and fade away automatically after ~2 seconds (never saved to PDF)"
             : tool === "text"
-            ? "Click anywhere to place text · Enter to confirm · Shift+Enter new line"
+            ? "Click empty area to add text · Click text to select, drag to move, drag corners to resize · Double-click to edit"
+            : tool === "image"
+            ? "Click Add image or press Ctrl+V anywhere to attach an image · Drag corners/edges to resize freely (Shift + corner locks ratio)"
             : tool === "eraser"
             ? eraserMode === "brush"
-              ? "Brush eraser · Drag to erase parts of drawings (leaves your photo untouched)"
-              : "Magnetic eraser · Click or drag across an annotation to remove the whole item"
+              ? "Brush eraser · Erases pen, highlighter & symbols only (images & shapes use Delete button)"
+              : "Magnetic eraser · Removes pen, highlighter & symbols only (images & shapes use Delete button)"
             : tool === "symbol"
             ? "Click anywhere to stamp symbol · Hold Space + drag to pan"
-            : "Ctrl + scroll to zoom · Hold Space + drag (or Move tool) to pan"}
+            : "Shortcuts: Ctrl+Z/Y undo/redo · P pen · T text · I image · E eraser · L laser · V move · F present · Ctrl+V paste"}
         </span>
 
         <div
@@ -2221,7 +6182,7 @@ export function PdfAnnotateModal({
             value={zoomPercent}
             onChange={(e) => adjustZoom(Number(e.target.value) / 100)}
             aria-label="Zoom level"
-            className="h-1.5 w-28 sm:w-36 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-zinc-900"
+            className="h-1.5 w-28 sm:w-36 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700"
           />
 
           <button
@@ -2252,6 +6213,418 @@ export function PdfAnnotateModal({
           )}
         </div>
       </footer>
+      )}
+
+      {/* Interactive 3D Object Rotation Modal */}
+      {rotatingObject3DAnn && (
+        <Stem3DRotateModal
+          object={rotatingObject3DAnn}
+          onUpdate={(patch) =>
+            updateAnnotationById(rotatingObject3DAnn.id, (ann) =>
+              ann.kind === "object3d" ? { ...ann, ...patch } : ann
+            )
+          }
+          onClose={() => setRotatingObject3DId(null)}
+        />
+      )}
+
+      {/* LaTeX Equation Editor Modal */}
+      {equationModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="LaTeX Equation Editor"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-zinc-950/65 p-4 backdrop-blur-xs"
+          onClick={() => setEquationModal(null)}
+        >
+          <div
+            className="flex w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200/80 bg-[#f8faf9] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-700 text-white">
+                  <Sigma className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-900">
+                    LaTeX Equation Editor
+                  </h3>
+                  <p className="text-[11px] text-zinc-500">
+                    Rendered as crisp vector SVG — movable &amp; resizable on the page
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEquationModal(null)}
+                aria-label="Close equation editor"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-3 p-4">
+              {/* Quick LaTeX snippet chips */}
+              <div className="flex flex-wrap gap-1.5">
+                {LATEX_SNIPPETS.map((snip) => (
+                  <button
+                    key={snip.label}
+                    type="button"
+                    onClick={() =>
+                      setEquationModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              latex: prev.latex
+                                ? `${prev.latex} ${snip.tex}`
+                                : snip.tex,
+                            }
+                          : null
+                      )
+                    }
+                    className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-[11px] font-medium text-zinc-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-900"
+                  >
+                    {snip.label}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                value={equationModal.latex}
+                rows={3}
+                autoFocus
+                spellCheck={false}
+                placeholder="Type LaTeX e.g. \frac{a}{b} + \sqrt{x^2 + y^2}"
+                onChange={(e) =>
+                  setEquationModal((prev) =>
+                    prev ? { ...prev, latex: e.target.value } : null
+                  )
+                }
+                className="w-full rounded-xl border border-zinc-200 bg-zinc-50/60 p-3 font-mono text-xs text-zinc-900 focus:border-emerald-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-100"
+              />
+
+              {/* Live preview */}
+              <div className="flex min-h-[104px] items-center justify-center rounded-xl border border-zinc-200/80 bg-[#f8faf9] p-4">
+                {equationModal.isRendering ? (
+                  <Loader2 className="h-5 w-5 animate-spin text-emerald-700" />
+                ) : equationModal.error ? (
+                  <p className="text-xs text-rose-600">{equationModal.error}</p>
+                ) : equationModal.previewUrl ? (
+                  <img
+                    src={equationModal.previewUrl}
+                    alt="LaTeX equation preview"
+                    className="max-h-24 max-w-full object-contain"
+                  />
+                ) : (
+                  <p className="text-xs text-zinc-400">
+                    Equation preview will appear here
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <label className="flex items-center gap-2 text-xs text-zinc-600">
+                  <span>Color</span>
+                  <input
+                    type="color"
+                    value={equationModal.color}
+                    onChange={(e) =>
+                      setEquationModal((prev) =>
+                        prev ? { ...prev, color: e.target.value } : null
+                      )
+                    }
+                    className="h-6 w-8 cursor-pointer rounded border border-zinc-200 bg-white p-0.5"
+                  />
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEquationModal(null)}
+                    className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!equationModal.latex.trim() || Boolean(equationModal.error)}
+                    onClick={() => void handleSaveEquation()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-800 disabled:opacity-50"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    <span>
+                      {equationModal.editingId ? "Update equation" : "Insert equation"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Table Cell Editor Modal */}
+      {editingTableAnn && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Table Cells"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-zinc-950/65 p-4 backdrop-blur-xs"
+          onClick={() => setEditingTableId(null)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200/80 bg-[#f8faf9] px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900">
+                  Edit Table ({editingTableAnn.rows}×{editingTableAnn.cols})
+                </h3>
+                <p className="text-[11px] text-zinc-500">
+                  Changes update live on the PDF page. Press Tab to move across cells.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleModifyTableSize(editingTableAnn.id, 1, 0)}
+                  className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  + Row
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModifyTableSize(editingTableAnn.id, 0, 1)}
+                  className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  + Col
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingTableId(null)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200/70"
+                  aria-label="Close table editor"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto p-4">
+              <div className="overflow-x-auto rounded-xl border border-zinc-200">
+                <table className="w-full border-collapse">
+                  <tbody>
+                    {Array.from({ length: editingTableAnn.rows }).map((_, r) => (
+                      <tr key={r}>
+                        {Array.from({ length: editingTableAnn.cols }).map((_, c) => {
+                          const isHeader =
+                            editingTableAnn.headerRow !== false && r === 0;
+                          return (
+                            <td
+                              key={c}
+                              className={cn(
+                                "border border-zinc-200 p-0",
+                                isHeader && "bg-emerald-50/70"
+                              )}
+                            >
+                              <input
+                                type="text"
+                                value={editingTableAnn.cells[r]?.[c] ?? ""}
+                                onChange={(e) =>
+                                  handleUpdateTableCell(
+                                    editingTableAnn.id,
+                                    r,
+                                    c,
+                                    e.target.value
+                                  )
+                                }
+                                placeholder={isHeader ? `Header ${c + 1}` : "Cell…"}
+                                className={cn(
+                                  "w-full min-w-[90px] bg-transparent px-2.5 py-2 text-xs text-zinc-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-inset focus:ring-emerald-500",
+                                  isHeader && "font-semibold"
+                                )}
+                              />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-zinc-200/80 bg-[#f8faf9] px-4 py-3">
+              <div className="flex items-center gap-3 text-xs text-zinc-600">
+                <label className="flex items-center gap-1.5">
+                  <span>Font</span>
+                  <input
+                    type="number"
+                    min={6}
+                    max={28}
+                    value={editingTableAnn.fontSize ?? 11}
+                    onChange={(e) =>
+                      updateAnnotationById(editingTableAnn.id, (ann) =>
+                        ann.kind === "table"
+                          ? {
+                              ...ann,
+                              fontSize: Math.max(
+                                6,
+                                Math.min(28, Number(e.target.value) || 11)
+                              ),
+                            }
+                          : ann
+                      )
+                    }
+                    className="w-12 rounded-md border border-zinc-200 bg-white px-1.5 py-1 text-center text-xs tabular-nums"
+                  />
+                  <span className="text-[11px] text-zinc-400">pt</span>
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTableId(null)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-800"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span>Done</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Crop Image Modal */}
+      {cropState && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Crop image"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-950/70 p-4 backdrop-blur-xs"
+          onClick={() => setCropState(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-zinc-200/80 bg-[#f8faf9] px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900">Crop Image</h3>
+                <p className="text-[11px] text-zinc-500">
+                  Drag edges or corners to adjust the crop area.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCropState(null)}
+                aria-label="Close crop dialog"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex flex-1 items-center justify-center overflow-hidden bg-zinc-900/90 p-5">
+              <div
+                ref={cropStageRef}
+                className="relative max-h-[60vh] max-w-full overflow-hidden select-none"
+              >
+                <img
+                  src={cropState.src}
+                  alt="Crop preview"
+                  draggable={false}
+                  className="block max-h-[60vh] max-w-full object-contain"
+                />
+                {/* Interactive crop selection window */}
+                <div
+                  style={{
+                    left: `${cropState.rect.x * 100}%`,
+                    top: `${cropState.rect.y * 100}%`,
+                    width: `${cropState.rect.w * 100}%`,
+                    height: `${cropState.rect.h * 100}%`,
+                    boxShadow: "0 0 0 9999px rgba(9, 9, 11, 0.58)",
+                  }}
+                  onPointerDown={(e) => handleCropDragStart(e, "move")}
+                  onPointerMove={handleCropDragMove}
+                  onPointerUp={handleCropDragEnd}
+                  onPointerCancel={handleCropDragEnd}
+                  className="absolute cursor-move border-2 border-white touch-none"
+                >
+                  {/* Subtle rule-of-thirds guides */}
+                  <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                    {Array.from({ length: 9 }).map((_, idx) => (
+                      <div key={idx} className="border border-white/25" />
+                    ))}
+                  </div>
+
+                  {/* 8 crop handles */}
+                  {(
+                    [
+                      { handle: "nw", cls: "-left-1.5 -top-1.5 h-3 w-3 cursor-nwse-resize" },
+                      { handle: "n", cls: "left-1/2 -top-1.5 h-2.5 w-6 -translate-x-1/2 cursor-ns-resize" },
+                      { handle: "ne", cls: "-right-1.5 -top-1.5 h-3 w-3 cursor-nesw-resize" },
+                      { handle: "e", cls: "-right-1.5 top-1/2 h-6 w-2.5 -translate-y-1/2 cursor-ew-resize" },
+                      { handle: "se", cls: "-right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize" },
+                      { handle: "s", cls: "left-1/2 -bottom-1.5 h-2.5 w-6 -translate-x-1/2 cursor-ns-resize" },
+                      { handle: "sw", cls: "-left-1.5 -bottom-1.5 h-3 w-3 cursor-nesw-resize" },
+                      { handle: "w", cls: "-left-1.5 top-1/2 h-6 w-2.5 -translate-y-1/2 cursor-ew-resize" },
+                    ] as const
+                  ).map(({ handle, cls }) => (
+                    <button
+                      key={handle}
+                      type="button"
+                      aria-label={`Adjust crop ${handle}`}
+                      onPointerDown={(e) => handleCropDragStart(e, "resize", handle)}
+                      onPointerMove={handleCropDragMove}
+                      onPointerUp={handleCropDragEnd}
+                      onPointerCancel={handleCropDragEnd}
+                      className={cn(
+                        "absolute rounded-full border-2 border-emerald-700 bg-white shadow-sm",
+                        cls
+                      )}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-zinc-200/80 bg-[#f8faf9] px-4 py-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setCropState((prev) =>
+                    prev ? { ...prev, rect: { x: 0, y: 0, w: 1, h: 1 } } : null
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Reset crop</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCropState(null)}
+                  className="rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyCrop}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-emerald-800"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Apply crop</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>,
     document.body

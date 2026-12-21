@@ -708,7 +708,7 @@ export async function generatePdfFromImages({
 
       // Handle blank pages directly (no image bytes required)
       if (item.itemType === "blank") {
-        const bgHex = item.pageBgColor || "#ffffff";
+        const bgHex = item.pageBgColor || "#f6fdf9";
         const blankOrient = item.pageOrientation
           ? item.pageOrientation
           : effectiveSettings.pageSize === "ratio" &&

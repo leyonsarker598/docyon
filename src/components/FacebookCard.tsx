@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { AlertCircle, ArrowDown, Loader2, X } from "lucide-react";
+import { AlertCircle, ArrowDown, Construction, Loader2, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { FacebookFetchErrorResponse } from "@/types/image";
 
@@ -51,17 +51,17 @@ export function FacebookCard({
   return (
     <section
       aria-labelledby="facebook-card-heading"
-      className="group/card relative flex flex-col overflow-hidden rounded-3xl border border-teal-200/60 bg-white/80 p-6 sm:p-7 shadow-[0_14px_38px_-14px_rgba(13,148,136,0.18),0_2px_8px_rgba(15,23,42,0.04)] ring-1 ring-white/90 backdrop-blur-md transition-all duration-200 hover:-translate-y-1 hover:border-teal-300/80 hover:bg-white/95 hover:shadow-[0_22px_50px_-16px_rgba(13,148,136,0.28)]"
+      className="group/card relative flex flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white/90 p-6 sm:p-7 shadow-sm shadow-zinc-900/[0.03] backdrop-blur-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-zinc-300/90 hover:bg-white hover:shadow-md hover:shadow-zinc-900/[0.05]"
     >
-      {/* Subtle corner glow */}
+      {/* Very subtle corner tint */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br from-sky-400/20 via-teal-300/20 to-emerald-300/10 blur-2xl transition-transform duration-300 group-hover/card:scale-125"
+        className="pointer-events-none absolute -right-14 -top-14 h-36 w-36 rounded-full bg-teal-400/[0.05] blur-2xl"
       />
 
       <div className="relative mb-5 flex items-start justify-between gap-3">
         <div className="flex items-start gap-3.5">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#1877F2] to-teal-500 text-white shadow-md shadow-teal-500/25 ring-2 ring-white">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#2c6cb0] to-teal-700 text-white shadow-xs">
             <FacebookIcon className="h-5 w-5" />
           </div>
           <div>
@@ -76,7 +76,7 @@ export function FacebookCard({
             </p>
           </div>
         </div>
-        <span className="shrink-0 rounded-full border border-teal-200/80 bg-teal-50/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-teal-700">
+        <span className="shrink-0 rounded-full border border-zinc-200/90 bg-zinc-50 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
           Link
         </span>
       </div>
@@ -103,10 +103,10 @@ export function FacebookCard({
               aria-invalid={Boolean(error)}
               aria-describedby={error ? "facebook-error-alert" : "facebook-api-note"}
               className={cn(
-                "w-full rounded-xl border bg-emerald-50/25 px-3.5 py-2.5 pr-9 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:bg-white focus:outline-none focus:ring-2",
+                "w-full rounded-xl border bg-zinc-50/60 px-3.5 py-2.5 pr-9 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:bg-white focus:outline-none focus:ring-2",
                 error
                   ? "border-rose-300 focus:border-rose-400 focus:ring-rose-200"
-                  : "border-zinc-200 focus:border-teal-400 focus:ring-teal-100"
+                  : "border-zinc-200 focus:border-teal-600 focus:ring-teal-100/80"
               )}
             />
             {url && !isFetching && (
@@ -119,6 +119,29 @@ export function FacebookCard({
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
+          </div>
+
+          <div
+            role="note"
+            className="mt-3 flex items-start gap-2 rounded-xl border border-amber-200/70 bg-amber-50/60 px-3 py-2 text-xs leading-relaxed text-amber-900/85"
+          >
+            <Construction
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600/85"
+              aria-hidden="true"
+            />
+            <span>
+              <strong className="font-medium">Under construction:</strong>{" "}
+              Direct Facebook post fetching is still being worked on. In the
+              meantime, you can save the images and{" "}
+              <button
+                type="button"
+                onClick={onFocusUpload}
+                className="font-medium text-amber-900 underline decoration-amber-300 underline-offset-2 transition-colors hover:text-amber-950"
+              >
+                upload them manually
+              </button>
+              .
+            </span>
           </div>
 
           {apiConfigured === false && !error && (
@@ -178,7 +201,7 @@ export function FacebookCard({
         <button
           type="submit"
           disabled={isFetching || !url.trim()}
-          className="mt-1 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-teal-600 to-emerald-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm shadow-teal-500/20 transition-all hover:from-teal-700 hover:to-emerald-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:from-zinc-200 disabled:to-zinc-200 disabled:text-zinc-500 disabled:shadow-none"
+          className="mt-1 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-teal-700 to-emerald-700 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-teal-800 hover:to-emerald-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:from-zinc-200 disabled:to-zinc-200 disabled:text-zinc-500 disabled:shadow-none"
         >
           {isFetching ? (
             <>

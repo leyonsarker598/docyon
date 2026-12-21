@@ -58,17 +58,17 @@ export function PdfPreviewModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="pdf-preview-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-3 sm:p-6 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-3 sm:p-6 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
-        className="animate-fade-in-up flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl"
+        className="animate-fade-in-up flex h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white shadow-2xl shadow-zinc-950/15"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top toolbar */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-4 py-3 sm:px-5">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200/80 bg-[#f8faf9] px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-700">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-700 to-teal-700 text-white shadow-xs">
               <FileText className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -91,16 +91,16 @@ export function PdfPreviewModal({
               href={result.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50"
             >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              <ExternalLink className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
               <span className="hidden sm:inline">Open in tab</span>
             </a>
 
             <button
               type="button"
               onClick={onDownload}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 px-4 py-1.5 text-xs font-medium text-white shadow-xs transition-all hover:from-emerald-800 hover:to-teal-800 active:scale-[0.98]"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Download PDF</span>
@@ -111,7 +111,7 @@ export function PdfPreviewModal({
               type="button"
               onClick={onClose}
               aria-label="Close PDF preview"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-transparent text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-transparent text-zinc-500 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -119,7 +119,7 @@ export function PdfPreviewModal({
         </header>
 
         {/* Native browser PDF viewer */}
-        <div className="relative flex-1 bg-zinc-100">
+        <div className="relative flex-1 bg-zinc-100/80">
           <iframe
             src={`${result.url}#view=FitH`}
             title={`PDF preview for ${displayFilename}`}

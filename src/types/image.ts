@@ -1,11 +1,13 @@
 export type ImageSource = "upload" | "facebook" | "blank";
 
+export const DEFAULT_BLANK_PAGE_COLOR = "#f6fdf9";
+
 export const BLANK_PAGE_COLORS: ReadonlyArray<{
   value: string;
   label: string;
 }> = [
+  { value: "#f6fdf9", label: "DocYon Mint" },
   { value: "#ffffff", label: "White" },
-  { value: "#fafaf9", label: "Off White" },
   { value: "#fef9c3", label: "Cream Yellow" },
   { value: "#dbeafe", label: "Soft Blue" },
   { value: "#dcfce7", label: "Soft Green" },

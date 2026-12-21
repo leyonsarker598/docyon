@@ -93,17 +93,17 @@ export function UploadCard({
     <section
       ref={sectionRef}
       aria-labelledby="upload-card-heading"
-      className="group/card relative flex flex-col overflow-hidden rounded-3xl border border-emerald-200/60 bg-white/80 p-6 sm:p-7 shadow-[0_14px_38px_-14px_rgba(16,185,129,0.2),0_2px_8px_rgba(15,23,42,0.04)] ring-1 ring-white/90 backdrop-blur-md transition-all duration-200 hover:-translate-y-1 hover:border-emerald-300/80 hover:bg-white/95 hover:shadow-[0_22px_50px_-16px_rgba(16,185,129,0.3)]"
+      className="group/card relative flex flex-col overflow-hidden rounded-3xl border border-zinc-200/80 bg-white/90 p-6 sm:p-7 shadow-sm shadow-zinc-900/[0.03] backdrop-blur-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-zinc-300/90 hover:bg-white hover:shadow-md hover:shadow-zinc-900/[0.05]"
     >
-      {/* Subtle corner glow */}
+      {/* Very subtle corner tint */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br from-emerald-400/20 via-green-300/20 to-lime-300/15 blur-2xl transition-transform duration-300 group-hover/card:scale-125"
+        className="pointer-events-none absolute -right-14 -top-14 h-36 w-36 rounded-full bg-emerald-400/[0.05] blur-2xl"
       />
 
       <div className="relative mb-5 flex items-start justify-between gap-3">
         <div className="flex items-start gap-3.5">
-          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-600 to-green-500 text-white shadow-md shadow-emerald-500/25 ring-2 ring-white">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-700 to-teal-700 text-white shadow-xs">
             <Upload className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
           </div>
           <div>
@@ -114,11 +114,11 @@ export function UploadCard({
               Upload Files
             </h2>
             <p className="mt-0.5 text-sm text-zinc-500">
-              Select or drop images, PDFs, or PPTX presentations.
+              Select or drop images, PDF, PPTX, or DOCX files.
             </p>
           </div>
         </div>
-        <span className="shrink-0 rounded-full border border-emerald-200/80 bg-emerald-50/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-700">
+        <span className="shrink-0 rounded-full border border-zinc-200/90 bg-zinc-50 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
           Files
         </span>
       </div>
@@ -127,18 +127,18 @@ export function UploadCard({
         ref={inputRef}
         id="image-file-input"
         type="file"
-        accept="image/jpeg,image/png,image/webp,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,.jpg,.jpeg,.png,.webp,.pdf,.pptx"
+        accept="image/jpeg,image/png,image/webp,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.jpg,.jpeg,.png,.webp,.pdf,.pptx,.docx"
         multiple
         disabled={isBusy}
         onChange={handleFileChange}
         className="sr-only"
-        aria-label="Choose images, PDF, or PPTX files to upload"
+        aria-label="Choose images, PDF, PPTX, or DOCX files to upload"
       />
 
       <div
         role="button"
         tabIndex={isBusy ? -1 : 0}
-        aria-label="Drag and drop images, PDFs, or PPTX files here, paste images with Ctrl+V, or press Enter to choose files"
+        aria-label="Drag and drop images, PDF, PPTX, or DOCX files here, paste images with Ctrl+V, or press Enter to choose files"
         onClick={openFilePicker}
         onKeyDown={handleKeyDown}
         onDragEnter={handleDragEnter}
@@ -148,17 +148,17 @@ export function UploadCard({
         className={cn(
           "group flex flex-1 cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed px-4 py-6 text-center transition-all",
           isDragging
-            ? "border-emerald-500 bg-emerald-50/90 ring-2 ring-emerald-500/20"
-            : "border-emerald-200 bg-gradient-to-br from-emerald-50/50 via-white to-lime-50/35 hover:border-emerald-400 hover:from-emerald-50/80 hover:to-teal-50/50",
+            ? "border-emerald-600 bg-emerald-50/60 ring-2 ring-emerald-500/15"
+            : "border-zinc-200/90 bg-zinc-50/60 hover:border-emerald-400/70 hover:bg-emerald-50/30",
           isBusy && "cursor-not-allowed opacity-70"
         )}
       >
         <div
           className={cn(
-            "mb-2.5 flex h-10 w-10 items-center justify-center rounded-full border border-emerald-200/80 bg-white text-emerald-600 shadow-2xs transition-transform",
+            "mb-2.5 flex h-10 w-10 items-center justify-center rounded-full border border-zinc-200/90 bg-white text-emerald-700 shadow-2xs transition-transform",
             isDragging
-              ? "scale-110 border-emerald-600 bg-emerald-600 text-white"
-              : "group-hover:scale-105 group-hover:text-teal-600"
+              ? "scale-105 border-emerald-700 bg-emerald-700 text-white"
+              : "group-hover:scale-105 group-hover:border-emerald-300"
           )}
         >
           {isImporting ? (
@@ -172,10 +172,10 @@ export function UploadCard({
             ? importProgressText || "Importing pages…"
             : isDragging
             ? "Drop files to add them"
-            : "Drop JPG, PNG, WEBP, PDF, or PPTX here"}
+            : "Drop JPG, PNG, WEBP, PDF, PPTX, or DOCX here"}
         </p>
         <p className="mt-1 text-xs text-zinc-500">
-          Images up to {MAX_IMAGE_FILE_SIZE_MB} MB · PDF &amp; PPTX imported locally · Ctrl+V
+          Images up to {MAX_IMAGE_FILE_SIZE_MB} MB · PDF, PPTX &amp; DOCX imported locally · Ctrl+V
         </p>
       </div>
 
@@ -183,7 +183,7 @@ export function UploadCard({
         type="button"
         onClick={openFilePicker}
         disabled={isBusy}
-        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm shadow-emerald-500/20 transition-all hover:from-emerald-700 hover:to-green-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
+        className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-emerald-800 hover:to-teal-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60"
       >
         {isImporting ? (
           <>

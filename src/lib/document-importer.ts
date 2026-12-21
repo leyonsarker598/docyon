@@ -26,6 +26,16 @@ export function isPptxFile(file: File): boolean {
   );
 }
 
+export function isDocxFile(file: File): boolean {
+  const type = file.type.toLowerCase();
+  const name = file.name.toLowerCase();
+  return (
+    type ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    name.endsWith(".docx")
+  );
+}
+
 function canvasToPngFile(canvas: HTMLCanvasElement, filename: string): Promise<File> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -548,6 +558,560 @@ export async function importPptxAsImages(
 
     canvas.width = 0;
     canvas.height = 0;
+  }
+
+  return output;
+}
+
+// --- DOCX Importer (100% browser-local via JSZip + DOMParser) ---
+
+interface DocxStyledToken {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  fontSizePx: number;
+  color: string;
+}
+
+/**
+ * Parses a .docx file locally in the browser and renders paginated pages
+ * (headings, paragraphs, bold/italic/underline/color, alignment, lists, tables,
+ * explicit page breaks, and embedded images) into crisp PNG Files.
+ */
+export async function importDocxAsImages(
+  file: File,
+  onProgress?: (progress: ImportProgress) => void
+): Promise<File[]> {
+  onProgress?.({ current: 1, total: 1, label: "Reading DOCX document…" });
+
+  const JSZipModule = await import("jszip");
+  const JSZip = JSZipModule.default ?? JSZipModule;
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const stem = file.name.replace(/\.docx$/i, "") || "document";
+
+  const docXmlText = await zip.file("word/document.xml")?.async("string");
+  if (!docXmlText) {
+    throw new Error("Could not find word/document.xml inside this DOCX file.");
+  }
+
+  const doc = parseXml(docXmlText);
+  const body = getDescendantsByLocalName(doc, "body")[0];
+  if (!body) {
+    throw new Error("No document body found in this DOCX file.");
+  }
+
+  // Load relationships for embedded images
+  const relMap = new Map<string, string>();
+  const relsText = await zip
+    .file("word/_rels/document.xml.rels")
+    ?.async("string");
+  if (relsText) {
+    const relDoc = parseXml(relsText);
+    for (const rel of getDescendantsByLocalName(relDoc, "Relationship")) {
+      const id = rel.getAttribute("Id");
+      const target = rel.getAttribute("Target");
+      if (id && target) {
+        relMap.set(id, resolveZipTarget("word/document.xml", target));
+      }
+    }
+  }
+
+  // Read page size & margins from sectPr (twips: 1 inch = 1440 twips = 72 pt)
+  const TWIPS_PER_PT = 20;
+  let pageWPt = 595.28; // A4 default
+  let pageHPt = 841.89;
+  let marginTopPt = 54;
+  let marginRightPt = 54;
+  let marginBottomPt = 54;
+  let marginLeftPt = 54;
+
+  const sectPr = getDescendantsByLocalName(body, "sectPr")[0];
+  if (sectPr) {
+    const pgSz = getChildByLocalName(sectPr, "pgSz");
+    if (pgSz) {
+      const w = Number(pgSz.getAttribute("w:w") ?? pgSz.getAttribute("w"));
+      const h = Number(pgSz.getAttribute("w:h") ?? pgSz.getAttribute("h"));
+      if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+        pageWPt = w / TWIPS_PER_PT;
+        pageHPt = h / TWIPS_PER_PT;
+      }
+    }
+    const pgMar = getChildByLocalName(sectPr, "pgMar");
+    if (pgMar) {
+      const readTwip = (name: string, fallback: number) => {
+        const raw = Number(pgMar.getAttribute(`w:${name}`) ?? pgMar.getAttribute(name));
+        return Number.isFinite(raw) && raw >= 0 ? raw / TWIPS_PER_PT : fallback;
+      };
+      marginTopPt = readTwip("top", marginTopPt);
+      marginRightPt = readTwip("right", marginRightPt);
+      marginBottomPt = readTwip("bottom", marginBottomPt);
+      marginLeftPt = readTwip("left", marginLeftPt);
+    }
+  }
+
+  const SCALE = 2.1; // ~151 DPI, sharp A4 output (~1250x1768 px)
+  const canvasW = Math.max(400, Math.round(pageWPt * SCALE));
+  const canvasH = Math.max(400, Math.round(pageHPt * SCALE));
+  const padL = marginLeftPt * SCALE;
+  const padR = marginRightPt * SCALE;
+  const padT = marginTopPt * SCALE;
+  const padB = marginBottomPt * SCALE;
+  const contentW = Math.max(120, canvasW - padL - padR);
+  const maxY = canvasH - padB;
+
+  const attrVal = (el: Element | null, name: string): string | null => {
+    if (!el) return null;
+    return el.getAttribute(`w:${name}`) ?? el.getAttribute(name);
+  };
+
+  const headingFontSizePt = (styleVal: string | null): { pt: number; bold: boolean } | null => {
+    if (!styleVal) return null;
+    const s = styleVal.toLowerCase();
+    if (s === "title") return { pt: 24, bold: true };
+    if (s === "subtitle") return { pt: 14, bold: false };
+    if (s === "heading1" || s === "heading 1") return { pt: 18, bold: true };
+    if (s === "heading2" || s === "heading 2") return { pt: 15, bold: true };
+    if (s === "heading3" || s === "heading 3") return { pt: 13, bold: true };
+    if (s.startsWith("heading")) return { pt: 12, bold: true };
+    return null;
+  };
+
+  const extractRunStyle = (
+    r: Element,
+    basePt: number,
+    baseBold: boolean
+  ): Omit<DocxStyledToken, "text"> => {
+    const rPr = getChildByLocalName(r, "rPr");
+    let bold = baseBold;
+    let italic = false;
+    let underline = false;
+    let pt = basePt;
+    let color = "#18181b";
+
+    if (rPr) {
+      const bEl = getChildByLocalName(rPr, "b");
+      if (bEl) {
+        const v = attrVal(bEl, "val");
+        bold = v !== "0" && v !== "false";
+      }
+      const iEl = getChildByLocalName(rPr, "i");
+      if (iEl) {
+        const v = attrVal(iEl, "val");
+        italic = v !== "0" && v !== "false";
+      }
+      const uEl = getChildByLocalName(rPr, "u");
+      if (uEl && attrVal(uEl, "val") !== "none") {
+        underline = true;
+      }
+      const szEl = getChildByLocalName(rPr, "sz");
+      const szHalf = Number(attrVal(szEl, "val"));
+      if (Number.isFinite(szHalf) && szHalf > 0) {
+        pt = szHalf / 2;
+      }
+      const colEl = getChildByLocalName(rPr, "color");
+      const colVal = attrVal(colEl, "val");
+      if (colVal && /^[0-9a-f]{6}$/i.test(colVal)) {
+        color = `#${colVal}`;
+      }
+    }
+
+    return {
+      bold,
+      italic,
+      underline,
+      fontSizePx: Math.max(9, pt * SCALE),
+      color,
+    };
+  };
+
+  const makeFont = (t: DocxStyledToken) =>
+    `${t.italic ? "italic " : ""}${t.bold ? "700 " : "400 "}${t.fontSizePx}px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+
+  const wrapStyledRuns = (
+    ctx: CanvasRenderingContext2D,
+    tokens: DocxStyledToken[],
+    maxWidth: number
+  ): DocxStyledToken[][] => {
+    // Split tokens into atomic word / whitespace chunks while preserving styles
+    const chunks: DocxStyledToken[] = [];
+    for (const tok of tokens) {
+      const parts = tok.text.split(/(\s+)/);
+      for (const part of parts) {
+        if (part.length > 0) {
+          chunks.push({ ...tok, text: part });
+        }
+      }
+    }
+
+    const lines: DocxStyledToken[][] = [];
+    let currentLine: DocxStyledToken[] = [];
+    let lineW = 0;
+
+    for (const chunk of chunks) {
+      ctx.font = makeFont(chunk);
+      const chunkW = ctx.measureText(chunk.text).width;
+      const isSpace = /^\s+$/.test(chunk.text);
+
+      if (currentLine.length === 0 && isSpace) continue;
+
+      if (currentLine.length > 0 && lineW + chunkW > maxWidth && !isSpace) {
+        // Trim trailing whitespace on wrapped line
+        while (
+          currentLine.length > 0 &&
+          /^\s+$/.test(currentLine[currentLine.length - 1].text)
+        ) {
+          currentLine.pop();
+        }
+        lines.push(currentLine);
+        currentLine = [chunk];
+        lineW = chunkW;
+      } else {
+        currentLine.push(chunk);
+        lineW += chunkW;
+      }
+    }
+    if (currentLine.length > 0) {
+      lines.push(currentLine);
+    }
+    return lines;
+  };
+
+  const pages: HTMLCanvasElement[] = [];
+  let canvas: HTMLCanvasElement;
+  let ctx: CanvasRenderingContext2D;
+  let cursorY = padT;
+
+  const newPage = () => {
+    canvas = document.createElement("canvas");
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const nextCtx = canvas.getContext("2d");
+    if (!nextCtx) {
+      throw new Error("Could not initialize canvas for DOCX rendering.");
+    }
+    ctx = nextCtx;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvasW, canvasH);
+    cursorY = padT;
+    pages.push(canvas);
+  };
+
+  newPage();
+
+  const renderEmbeddedImage = async (rId: string, maxW: number, align: string) => {
+    const mediaPath = relMap.get(rId);
+    if (!mediaPath) return;
+    const mediaEntry = zip.file(mediaPath);
+    if (!mediaEntry) return;
+
+    try {
+      const bytes = await mediaEntry.async("uint8array");
+      const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], {
+        type: mimeFromExt(mediaPath),
+      });
+      const drawable = await loadBitmapFromBlob(blob);
+      const natW = "naturalWidth" in drawable ? drawable.naturalWidth : drawable.width;
+      const natH = "naturalHeight" in drawable ? drawable.naturalHeight : drawable.height;
+      if (natW > 0 && natH > 0) {
+        const maxH = Math.max(120, canvasH - padT - padB - 20);
+        let drawW = Math.min(maxW, natW * 0.75 * SCALE);
+        let drawH = (drawW / natW) * natH;
+        if (drawH > maxH) {
+          drawH = maxH;
+          drawW = (drawH / natH) * natW;
+        }
+        if (cursorY + drawH > maxY && cursorY > padT + 4) {
+          newPage();
+        }
+        const drawX =
+          align === "center"
+            ? padL + (maxW - drawW) / 2
+            : align === "right"
+            ? padL + (maxW - drawW)
+            : padL;
+        ctx.drawImage(drawable, drawX, cursorY, drawW, drawH);
+        cursorY += drawH + 10 * SCALE;
+      }
+      if ("close" in drawable && typeof drawable.close === "function") {
+        drawable.close();
+      }
+    } catch {
+      // Gracefully skip undecodable embedded media
+    }
+  };
+
+  const renderParagraph = async (
+    p: Element,
+    leftX: number,
+    maxW: number,
+    inTable = false
+  ) => {
+    const pPr = getChildByLocalName(p, "pPr");
+    const styleVal = attrVal(pPr ? getChildByLocalName(pPr, "pStyle") : null, "val");
+    const heading = headingFontSizePt(styleVal);
+    const basePt = heading?.pt ?? 11;
+    const baseBold = heading?.bold ?? false;
+    const jcVal = attrVal(pPr ? getChildByLocalName(pPr, "jc") : null, "val") ?? "left";
+    const align = jcVal === "center" ? "center" : jcVal === "right" ? "right" : "left";
+    const isList = Boolean(pPr && getChildByLocalName(pPr, "numPr"));
+    const indentPx = isList ? 18 * SCALE : 0;
+
+    let spaceBeforePx = heading ? 10 * SCALE : 0;
+    let spaceAfterPx = heading ? 5 * SCALE : inTable ? 2 * SCALE : 6 * SCALE;
+    const spacingEl = pPr ? getChildByLocalName(pPr, "spacing") : null;
+    if (spacingEl) {
+      const before = Number(attrVal(spacingEl, "before"));
+      const after = Number(attrVal(spacingEl, "after"));
+      if (Number.isFinite(before) && before >= 0) {
+        spaceBeforePx = (before / TWIPS_PER_PT) * SCALE;
+      }
+      if (Number.isFinite(after) && after >= 0) {
+        spaceAfterPx = (after / TWIPS_PER_PT) * SCALE;
+      }
+    }
+
+    if (!inTable && cursorY > padT + 1) {
+      cursorY += spaceBeforePx;
+    }
+
+    const tokens: DocxStyledToken[] = [];
+    const imageRIds: string[] = [];
+    let hasPageBreak = false;
+
+    const collectFromNode = (node: Element) => {
+      const runs = Array.from(node.childNodes).filter((n): n is Element => n.nodeType === 1);
+      for (const child of runs) {
+        if (child.localName === "hyperlink") {
+          collectFromNode(child);
+          continue;
+        }
+        if (child.localName !== "r") continue;
+        const style = extractRunStyle(child, basePt, baseBold);
+        const rChildren = Array.from(child.childNodes).filter(
+          (n): n is Element => n.nodeType === 1
+        );
+        for (const rc of rChildren) {
+          if (rc.localName === "t" && rc.textContent) {
+            tokens.push({ text: rc.textContent, ...style });
+          } else if (rc.localName === "tab") {
+            tokens.push({ text: "    ", ...style });
+          } else if (rc.localName === "br") {
+            if (attrVal(rc, "type") === "page") {
+              hasPageBreak = true;
+            } else {
+              tokens.push({ text: "\n", ...style });
+            }
+          } else if (rc.localName === "drawing" || rc.localName === "pict") {
+            const blip = getDescendantsByLocalName(rc, "blip")[0];
+            const embedId =
+              blip?.getAttribute("r:embed") ||
+              blip?.getAttributeNS(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "embed"
+              );
+            if (embedId) imageRIds.push(embedId);
+            const imgData = getDescendantsByLocalName(rc, "imagedata")[0];
+            const vId =
+              imgData?.getAttribute("r:id") ||
+              imgData?.getAttributeNS(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "id"
+              );
+            if (vId) imageRIds.push(vId);
+          }
+        }
+      }
+    };
+
+    collectFromNode(p);
+
+    if (hasPageBreak && !inTable) {
+      if (tokens.length === 0 && imageRIds.length === 0) {
+        newPage();
+        return;
+      }
+    }
+
+    // Split on explicit line breaks (\n)
+    const hardGroups: DocxStyledToken[][] = [[]];
+    for (const tok of tokens) {
+      if (tok.text === "\n") {
+        hardGroups.push([]);
+      } else {
+        hardGroups[hardGroups.length - 1].push(tok);
+      }
+    }
+
+    let drewAnyLine = false;
+    const effectiveW = Math.max(40, maxW - indentPx);
+
+    for (const group of hardGroups) {
+      const wrapped = group.length > 0 ? wrapStyledRuns(ctx, group, effectiveW) : [];
+      if (wrapped.length === 0 && !drewAnyLine && imageRIds.length === 0) {
+        if (!inTable) cursorY += basePt * SCALE * 0.9;
+        continue;
+      }
+
+      for (let li = 0; li < wrapped.length; li++) {
+        const lineTokens = wrapped[li];
+        const maxFontPx = Math.max(
+          basePt * SCALE,
+          ...lineTokens.map((t) => t.fontSizePx)
+        );
+        const lineH = maxFontPx * 1.32;
+
+        if (!inTable && cursorY + lineH > maxY && cursorY > padT + 2) {
+          newPage();
+        }
+
+        let totalW = 0;
+        for (const t of lineTokens) {
+          ctx.font = makeFont(t);
+          totalW += ctx.measureText(t.text).width;
+        }
+
+        let drawX = leftX + indentPx;
+        if (align === "center") drawX = leftX + indentPx + (effectiveW - totalW) / 2;
+        else if (align === "right") drawX = leftX + indentPx + (effectiveW - totalW);
+
+        ctx.save();
+        ctx.textBaseline = "top";
+        if (isList && !drewAnyLine && li === 0) {
+          ctx.fillStyle = "#18181b";
+          ctx.font = `${Math.max(10, basePt * SCALE)}px ui-sans-serif, system-ui, sans-serif`;
+          ctx.fillText("•", leftX + 6 * SCALE, cursorY);
+        }
+
+        for (const t of lineTokens) {
+          ctx.font = makeFont(t);
+          ctx.fillStyle = t.color;
+          ctx.fillText(t.text, drawX, cursorY);
+          const tw = ctx.measureText(t.text).width;
+          if (t.underline) {
+            ctx.strokeStyle = t.color;
+            ctx.lineWidth = Math.max(1, t.fontSizePx * 0.06);
+            ctx.beginPath();
+            ctx.moveTo(drawX, cursorY + t.fontSizePx * 1.05);
+            ctx.lineTo(drawX + tw, cursorY + t.fontSizePx * 1.05);
+            ctx.stroke();
+          }
+          drawX += tw;
+        }
+        ctx.restore();
+
+        cursorY += lineH;
+        drewAnyLine = true;
+      }
+    }
+
+    if (!inTable) {
+      for (const rId of imageRIds) {
+        await renderEmbeddedImage(rId, maxW, align);
+      }
+      cursorY += spaceAfterPx;
+      if (hasPageBreak) {
+        newPage();
+      }
+    }
+  };
+
+  const renderTable = async (tbl: Element) => {
+    const rows = Array.from(tbl.childNodes).filter(
+      (n): n is Element => n.nodeType === 1 && (n as Element).localName === "tr"
+    );
+    if (rows.length === 0) return;
+
+    const colCount = Math.max(
+      1,
+      ...rows.map(
+        (r) =>
+          Array.from(r.childNodes).filter(
+            (n): n is Element => n.nodeType === 1 && (n as Element).localName === "tc"
+          ).length
+      )
+    );
+    const colW = contentW / colCount;
+    const cellPad = 6 * SCALE;
+
+    cursorY += 4 * SCALE;
+    for (const row of rows) {
+      const cells = Array.from(row.childNodes).filter(
+        (n): n is Element => n.nodeType === 1 && (n as Element).localName === "tc"
+      );
+      const rowStartY = cursorY;
+      let maxCellBottom = rowStartY + 20 * SCALE;
+
+      // Estimate check for page break
+      if (rowStartY + 28 * SCALE > maxY && cursorY > padT + 4) {
+        newPage();
+      }
+
+      const activeRowStartY = cursorY;
+      maxCellBottom = activeRowStartY + 18 * SCALE;
+
+      for (let c = 0; c < cells.length; c++) {
+        const cell = cells[c];
+        const cellX = padL + c * colW;
+        cursorY = activeRowStartY + cellPad;
+        const paras = Array.from(cell.childNodes).filter(
+          (n): n is Element => n.nodeType === 1 && (n as Element).localName === "p"
+        );
+        for (const p of paras) {
+          await renderParagraph(p, cellX + cellPad, Math.max(20, colW - cellPad * 2), true);
+        }
+        maxCellBottom = Math.max(maxCellBottom, cursorY + cellPad);
+      }
+
+      const rowH = maxCellBottom - activeRowStartY;
+      ctx.save();
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = Math.max(1, 0.75 * SCALE);
+      for (let c = 0; c < colCount; c++) {
+        ctx.strokeRect(padL + c * colW, activeRowStartY, colW, rowH);
+      }
+      ctx.restore();
+      cursorY = maxCellBottom;
+    }
+    cursorY += 8 * SCALE;
+  };
+
+  const bodyChildren = Array.from(body.childNodes).filter(
+    (n): n is Element => n.nodeType === 1
+  );
+  const totalBlocks = Math.max(1, bodyChildren.length);
+
+  for (let i = 0; i < bodyChildren.length; i++) {
+    const node = bodyChildren[i];
+    if (i % 6 === 0) {
+      onProgress?.({
+        current: i + 1,
+        total: totalBlocks,
+        label: `Importing DOCX (${Math.round(((i + 1) / totalBlocks) * 100)}%)…`,
+      });
+    }
+    if (node.localName === "p") {
+      await renderParagraph(node, padL, contentW, false);
+    } else if (node.localName === "tbl") {
+      await renderTable(node);
+    }
+  }
+
+  const output: File[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    const pgCanvas = pages[i];
+    onProgress?.({
+      current: i + 1,
+      total: pages.length,
+      label: `Rendering DOCX page ${i + 1} of ${pages.length}…`,
+    });
+    const outFile = await canvasToPngFile(
+      pgCanvas,
+      `${stem} - Page ${i + 1}.png`
+    );
+    output.push(outFile);
+    pgCanvas.width = 0;
+    pgCanvas.height = 0;
   }
 
   return output;

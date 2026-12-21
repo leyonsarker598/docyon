@@ -58,7 +58,7 @@ export function SortableImageItem({
   onToggleBgRemoved,
 }: SortableImageItemProps) {
   const isBlank = image.itemType === "blank";
-  const blankColor = image.pageBgColor || "#ffffff";
+  const blankColor = image.pageBgColor || "#f6fdf9";
   const blankOrientation = image.pageOrientation ?? "portrait";
   const rotation = image.rotation ?? 0;
   const effectiveScale =
@@ -114,8 +114,8 @@ export function SortableImageItem({
         "group relative flex flex-col overflow-hidden rounded-2xl border bg-white/95 select-none touch-none",
         disabled ? "cursor-default" : "cursor-grab active:cursor-grabbing",
         isDragging
-          ? "border-dashed border-emerald-400 bg-emerald-50/40 opacity-35 shadow-none"
-          : "border-emerald-100/90 shadow-xs shadow-emerald-900/5 transition-[border-color,box-shadow] duration-150 hover:border-emerald-300/90 hover:shadow-md hover:shadow-emerald-500/12"
+          ? "border-dashed border-emerald-500/70 bg-emerald-50/30 opacity-35 shadow-none"
+          : "border-zinc-200/85 shadow-2xs transition-[border-color,box-shadow] duration-150 hover:border-emerald-300/80 hover:shadow-sm hover:shadow-zinc-900/[0.05]"
       )}
     >
       {/* Thumbnail container */}
@@ -350,7 +350,7 @@ export function SortableImageItem({
                   className={cn(
                     "h-4 w-4 rounded-full border border-zinc-300 transition-transform",
                     blankColor.toLowerCase() === c.value.toLowerCase()
-                      ? "ring-2 ring-zinc-900 ring-offset-1 scale-105"
+                      ? "ring-2 ring-emerald-700 ring-offset-1 scale-105"
                       : "hover:scale-110"
                   )}
                 />
@@ -382,7 +382,7 @@ export function SortableImageItem({
                   className={cn(
                     "flex-1 cursor-pointer rounded px-1.5 py-0.5 text-[10px] font-medium capitalize transition-colors",
                     blankOrientation === orient
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:text-zinc-900"
                   )}
                 >
@@ -412,7 +412,7 @@ export function SortableImageItem({
                 disabled={disabled}
                 onChange={(e) => onScaleChange(image.id, Number(e.target.value))}
                 aria-label={`Photo size for page ${index + 1} (${image.name}), keeps aspect ratio`}
-                className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-zinc-900 disabled:cursor-not-allowed disabled:opacity-50"
+                className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               />
               <span className="w-7 shrink-0 text-right text-[10px] font-medium tabular-nums text-zinc-600">
                 {effectiveScale}%

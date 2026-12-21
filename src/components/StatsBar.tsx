@@ -20,14 +20,14 @@ export function StatsBar({ stats }: StatsBarProps) {
       aria-label="Application usage statistics"
       className="mb-8 flex justify-center"
     >
-      <div className="inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-2xl border border-white/80 bg-white/85 px-4 py-2 text-xs text-zinc-600 shadow-sm shadow-emerald-500/5 ring-1 ring-emerald-100/90 backdrop-blur-sm">
+      <div className="inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-2 rounded-2xl border border-zinc-200/80 bg-white/85 px-4 py-2 text-xs text-zinc-500 shadow-xs backdrop-blur-xs">
         {/* Current Visitors */}
         <div className="flex items-center gap-2">
           <span className="relative flex h-2 w-2" aria-hidden="true">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600" />
           </span>
-          <span className="tabular-nums font-semibold text-emerald-700">
+          <span className="tabular-nums font-semibold text-zinc-800">
             {stats ? numberFormat.format(stats.currentVisitors) : "—"}
           </span>
           <span className="text-zinc-500">online</span>
@@ -41,11 +41,11 @@ export function StatsBar({ stats }: StatsBarProps) {
         {/* Total Visitors */}
         <div className="flex items-center gap-1.5">
           <Users
-            className="h-3.5 w-3.5 text-teal-600"
-            strokeWidth={2}
+            className="h-3.5 w-3.5 text-teal-700/80"
+            strokeWidth={1.9}
             aria-hidden="true"
           />
-          <span className="tabular-nums font-semibold text-teal-700">
+          <span className="tabular-nums font-semibold text-zinc-800">
             {stats ? numberFormat.format(stats.totalVisitors) : "—"}
           </span>
           <span className="text-zinc-500">
@@ -61,11 +61,11 @@ export function StatsBar({ stats }: StatsBarProps) {
         {/* Total PDFs Generated */}
         <div className="flex items-center gap-1.5">
           <FileCheck2
-            className="h-3.5 w-3.5 text-green-600"
-            strokeWidth={2}
+            className="h-3.5 w-3.5 text-emerald-700/80"
+            strokeWidth={1.9}
             aria-hidden="true"
           />
-          <span className="tabular-nums font-semibold text-green-700">
+          <span className="tabular-nums font-semibold text-zinc-800">
             {stats ? numberFormat.format(stats.totalPdfsGenerated) : "—"}
           </span>
           <span className="text-zinc-500">

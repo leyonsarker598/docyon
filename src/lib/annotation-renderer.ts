@@ -1,13 +1,229 @@
-import type {
-  MaskEraseAnnotation,
-  NormalizedPoint,
-  PageAnnotation,
-  PenStyle,
-  ShapeAnnotation,
-  StrokeAnnotation,
-  SymbolAnnotation,
-  TextAnnotation,
+import {
+  SYMBOL_OPTIONS,
+  TEXT_FONT_OPTIONS,
+  type ImageAnnotation,
+  type MaskEraseAnnotation,
+  type NormalizedPoint,
+  type PageAnnotation,
+  type PenStyle,
+  type ShapeAnnotation,
+  type StrokeAnnotation,
+  type SymbolAnnotation,
+  type TableAnnotation,
+  type TextAnnotation,
 } from "@/types/annotations";
+import { drawStem3DObject } from "./stem-3d-renderer";
+
+const annotationImageCache = new Map<string, HTMLImageElement>();
+
+function getOrLoadAnnotationImage(
+  src: string,
+  onLoad?: () => void
+): HTMLImageElement | null {
+  if (typeof window === "undefined" || !src) return null;
+  const cached = annotationImageCache.get(src);
+  if (cached) {
+    if (cached.complete && cached.naturalWidth > 0) return cached;
+    if (onLoad) {
+      cached.addEventListener("load", onLoad, { once: true });
+    }
+    return null;
+  }
+
+  const img = new window.Image();
+  img.crossOrigin = "anonymous";
+  img.decoding = "async";
+  if (onLoad) {
+    img.addEventListener("load", onLoad, { once: true });
+  }
+  img.src = src;
+  annotationImageCache.set(src, img);
+  if (img.complete && img.naturalWidth > 0) return img;
+  return null;
+}
+
+async function ensureAnnotationImagesLoaded(annotations: PageAnnotation[]) {
+  const imageAnns = annotations.filter(
+    (a): a is ImageAnnotation => a.kind === "image"
+  );
+  if (imageAnns.length === 0) return;
+
+  await Promise.all(
+    imageAnns.map(
+      (ann) =>
+        new Promise<void>((resolve) => {
+          const existing = annotationImageCache.get(ann.src);
+          if (existing && existing.complete) {
+            resolve();
+            return;
+          }
+          const img = existing ?? new window.Image();
+          img.crossOrigin = "anonymous";
+          const finish = () => resolve();
+          img.addEventListener("load", finish, { once: true });
+          img.addEventListener("error", finish, { once: true });
+          if (!existing) {
+            img.src = ann.src;
+            annotationImageCache.set(ann.src, img);
+          }
+        })
+    )
+  );
+}
+
+function drawImageAnnotation(
+  ctx: CanvasRenderingContext2D,
+  ann: ImageAnnotation,
+  canvasW: number,
+  canvasH: number,
+  onImageLoaded?: () => void,
+  scaleFactor = 1
+) {
+  const img = getOrLoadAnnotationImage(ann.src, onImageLoaded);
+  if (!img) return;
+  const x = ann.position.x * canvasW;
+  const y = ann.position.y * canvasH;
+  const w = Math.max(2, ann.width * canvasW);
+  const h = Math.max(2, ann.height * canvasH);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rotationDeg = ann.rotation ?? 0;
+  const flipX = ann.flipX ? -1 : 1;
+  const flipY = ann.flipY ? -1 : 1;
+  const radius = Math.min(
+    Math.min(w, h) / 2,
+    ((ann.borderRadius ?? 0) / 100) * Math.min(w, h)
+  );
+  const borderW = (ann.borderWidth ?? 0) * scaleFactor;
+  const brightness = ann.brightness ?? 100;
+  const contrast = ann.contrast ?? 100;
+  const filters: string[] = [];
+  if (brightness !== 100) filters.push(`brightness(${brightness}%)`);
+  if (contrast !== 100) filters.push(`contrast(${contrast}%)`);
+  if (ann.grayscale) filters.push("grayscale(100%)");
+
+  const isSwapped = rotationDeg === 90 || rotationDeg === 270;
+  const drawW = isSwapped ? h : w;
+  const drawH = isSwapped ? w : h;
+
+  const traceRoundedBox = () => {
+    ctx.beginPath();
+    if (radius > 0 && typeof ctx.roundRect === "function") {
+      ctx.roundRect(-drawW / 2, -drawH / 2, drawW, drawH, radius);
+    } else {
+      ctx.rect(-drawW / 2, -drawH / 2, drawW, drawH);
+    }
+  };
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, ann.opacity ?? 1));
+  ctx.translate(cx, cy);
+  if (rotationDeg) {
+    ctx.rotate((rotationDeg * Math.PI) / 180);
+  }
+
+  // Optional soft drop shadow
+  if (ann.shadow) {
+    ctx.save();
+    ctx.shadowColor = "rgba(15, 23, 42, 0.28)";
+    ctx.shadowBlur = Math.max(6, 14 * scaleFactor);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = Math.max(2, 5 * scaleFactor);
+    ctx.fillStyle = "rgba(255, 255, 255, 1)";
+    traceRoundedBox();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Draw clipped image with flip & filters
+  ctx.save();
+  if (radius > 0) {
+    traceRoundedBox();
+    ctx.clip();
+  }
+  ctx.scale(flipX, flipY);
+  if (filters.length > 0 && "filter" in ctx) {
+    ctx.filter = filters.join(" ");
+  }
+  const crop = ann.crop;
+  if (crop && crop.w > 0 && crop.h > 0) {
+    const sx = Math.max(0, Math.min(img.naturalWidth - 1, crop.x * img.naturalWidth));
+    const sy = Math.max(0, Math.min(img.naturalHeight - 1, crop.y * img.naturalHeight));
+    const sw = Math.max(1, Math.min(img.naturalWidth - sx, crop.w * img.naturalWidth));
+    const sh = Math.max(1, Math.min(img.naturalHeight - sy, crop.h * img.naturalHeight));
+    ctx.drawImage(img, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+  } else {
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+  }
+  ctx.restore();
+
+  // Optional crisp border
+  if (borderW > 0) {
+    ctx.strokeStyle = ann.borderColor || "#18181b";
+    ctx.lineWidth = Math.max(1, borderW);
+    traceRoundedBox();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function getTextFontCss(fontFamily?: TextAnnotation["fontFamily"]): string {
+  return (
+    TEXT_FONT_OPTIONS.find((f) => f.value === (fontFamily ?? "sans"))?.cssFamily ??
+    TEXT_FONT_OPTIONS[0].cssFamily
+  );
+}
+
+let sharedMeasureCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * Computes the normalized bounding box (0..1) of a text annotation
+ * matching how `drawText` renders it onto canvas and into PDF exports.
+ */
+export function measureTextAnnotationBox(
+  ann: TextAnnotation,
+  pageWidthPt: number,
+  pageHeightPt: number
+): { x: number; y: number; w: number; h: number } {
+  const safeW = Math.max(1, pageWidthPt);
+  const safeH = Math.max(1, pageHeightPt);
+  const fontSizePt = Math.max(6, ann.size);
+  const lineHeightPt = fontSizePt * 1.25;
+  const lines = (ann.text || " ").split("\n");
+  const hasBg = Boolean(ann.bgColor);
+  const padXPt = hasBg ? fontSizePt * 0.42 : 0;
+  const padYPt = hasBg ? fontSizePt * 0.24 : 0;
+
+  let maxLineWidthPt = 0;
+  if (typeof document !== "undefined") {
+    if (!sharedMeasureCanvas) {
+      sharedMeasureCanvas = document.createElement("canvas");
+    }
+    const ctx = sharedMeasureCanvas.getContext("2d");
+    if (ctx) {
+      ctx.font = `${ann.italic ? "italic " : ""}${ann.bold ? "700 " : "500 "}${fontSizePt}px ${getTextFontCss(ann.fontFamily)}`;
+      for (const line of lines) {
+        maxLineWidthPt = Math.max(maxLineWidthPt, ctx.measureText(line || " ").width);
+      }
+    }
+  }
+
+  if (maxLineWidthPt <= 0) {
+    const maxChars = Math.max(...lines.map((l) => l.length), 1);
+    maxLineWidthPt = maxChars * fontSizePt * 0.56;
+  }
+
+  const boxWidthPt = maxLineWidthPt + padXPt * 2;
+  const boxHeightPt = lines.length * lineHeightPt + padYPt * 2;
+
+  return {
+    x: ann.position.x,
+    y: ann.position.y,
+    w: Math.max(0.015, boxWidthPt / safeW),
+    h: Math.max(0.015, boxHeightPt / safeH),
+  };
+}
 
 function applyPenDash(
   ctx: CanvasRenderingContext2D,
@@ -174,14 +390,46 @@ function drawText(
   const x = ann.position.x * canvasW;
   const y = ann.position.y * canvasH;
   const lines = ann.text.split("\n");
+  const align = ann.align ?? "left";
+  const fontCss = getTextFontCss(ann.fontFamily);
+  const hasBg = Boolean(ann.bgColor);
+  const padX = hasBg ? fontSize * 0.42 : 0;
+  const padY = hasBg ? fontSize * 0.24 : 0;
 
   ctx.save();
-  ctx.fillStyle = ann.color;
-  ctx.font = `${ann.italic ? "italic " : ""}${ann.bold ? "700 " : "500 "}${fontSize}px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+  ctx.font = `${ann.italic ? "italic " : ""}${ann.bold ? "700 " : "500 "}${fontSize}px ${fontCss}`;
   ctx.textBaseline = "top";
+  ctx.textAlign = align;
+
+  let maxLineW = 0;
+  for (const line of lines) {
+    maxLineW = Math.max(maxLineW, ctx.measureText(line || " ").width);
+  }
+
+  if (hasBg && ann.bgColor) {
+    const boxW = maxLineW + padX * 2;
+    const boxH = lines.length * lineHeight + padY * 2;
+    const radius = Math.min(fontSize * 0.35, 10 * scaleFactor);
+    ctx.fillStyle = ann.bgColor;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") {
+      ctx.roundRect(x, y, boxW, boxH, radius);
+    } else {
+      ctx.rect(x, y, boxW, boxH);
+    }
+    ctx.fill();
+  }
+
+  ctx.fillStyle = ann.color;
+  const textX =
+    align === "center"
+      ? x + padX + maxLineW / 2
+      : align === "right"
+      ? x + padX + maxLineW
+      : x + padX;
 
   for (let i = 0; i < lines.length; i++) {
-    ctx.fillText(lines[i], x, y + i * lineHeight);
+    ctx.fillText(lines[i], textX, y + padY + i * lineHeight);
   }
   ctx.restore();
 }
@@ -273,8 +521,122 @@ function drawSymbol(
       ctx.fillText(ann.symbol === "question" ? "?" : "!", cx, cy + r * 0.06);
       break;
     }
+    default: {
+      const opt = SYMBOL_OPTIONS.find((s) => s.value === ann.symbol);
+      if (opt) {
+        ctx.font = `500 ${Math.max(10, r * 2.05)}px "Cambria Math", "STIX Two Math", Georgia, "Times New Roman", serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(opt.glyph, cx, cy + r * 0.04);
+      }
+      break;
+    }
   }
 
+  ctx.restore();
+}
+
+function drawTable(
+  ctx: CanvasRenderingContext2D,
+  ann: TableAnnotation,
+  canvasW: number,
+  canvasH: number,
+  scaleFactor: number
+) {
+  const x = ann.position.x * canvasW;
+  const y = ann.position.y * canvasH;
+  const w = Math.max(20, ann.width * canvasW);
+  const h = Math.max(20, ann.height * canvasH);
+  const rows = Math.max(1, ann.rows);
+  const cols = Math.max(1, ann.cols);
+  const colW = w / cols;
+  const rowH = h / rows;
+  const borderColor = ann.color || "#334155";
+  const textColor = ann.textColor || "#18181b";
+  const fontSize = Math.max(7, (ann.fontSize ?? 11) * scaleFactor);
+  const lineH = fontSize * 1.25;
+  const strokeW = Math.max(0.8, (ann.borderWidth ?? 1) * scaleFactor);
+  const padX = Math.max(3, fontSize * 0.45);
+  const padY = Math.max(2, fontSize * 0.3);
+
+  ctx.save();
+  // Clean solid white base so tables read crisply over images too
+  ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+  ctx.fillRect(x, y, w, h);
+
+  // Header row subtle tint
+  if (ann.headerRow !== false && rows >= 1) {
+    ctx.save();
+    ctx.fillStyle = borderColor;
+    ctx.globalAlpha = 0.12;
+    ctx.fillRect(x, y, w, rowH);
+    ctx.restore();
+  }
+
+  // Cell text (wrapped & clipped cleanly inside each cell)
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  for (let r = 0; r < rows; r++) {
+    const isHeader = ann.headerRow !== false && r === 0;
+    const fontStr = `${isHeader ? "700" : "400"} ${fontSize}px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif`;
+    ctx.font = fontStr;
+    ctx.fillStyle = textColor;
+
+    for (let c = 0; c < cols; c++) {
+      const cellText = (ann.cells[r]?.[c] ?? "").trim();
+      if (!cellText) continue;
+
+      const cellX = x + c * colW;
+      const cellY = y + r * rowH;
+      const maxTextW = Math.max(8, colW - padX * 2);
+
+      // Wrap words cleanly
+      const words = cellText.split(/\s+/);
+      const lines: string[] = [];
+      let line = "";
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width <= maxTextW || !line) {
+          line = test;
+        } else {
+          lines.push(line);
+          line = word;
+        }
+      }
+      if (line) lines.push(line);
+
+      const maxLines = Math.max(1, Math.floor((rowH - padY * 2) / lineH));
+      const shownLines = lines.slice(0, maxLines);
+      const blockH = shownLines.length * lineH;
+      const startY = cellY + (rowH - blockH) / 2 + lineH / 2;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cellX + 1, cellY + 1, Math.max(0, colW - 2), Math.max(0, rowH - 2));
+      ctx.clip();
+      for (let li = 0; li < shownLines.length; li++) {
+        ctx.fillText(shownLines[li], cellX + padX, startY + li * lineH);
+      }
+      ctx.restore();
+    }
+  }
+
+  // Crisp grid borders
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = strokeW;
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  for (let r = 1; r < rows; r++) {
+    const ry = y + r * rowH;
+    ctx.moveTo(x, ry);
+    ctx.lineTo(x + w, ry);
+  }
+  for (let c = 1; c < cols; c++) {
+    const cx = x + c * colW;
+    ctx.moveTo(cx, y);
+    ctx.lineTo(cx, y + h);
+  }
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -321,36 +683,221 @@ function drawEraseMask(
   ctx.restore();
 }
 
+let sharedErasableCanvas: HTMLCanvasElement | null = null;
+let sharedObjectScratchCanvas: HTMLCanvasElement | null = null;
+
+function getScratchCanvas(
+  kind: "erasable" | "object",
+  width: number,
+  height: number
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  let canvas = kind === "erasable" ? sharedErasableCanvas : sharedObjectScratchCanvas;
+  if (!canvas) {
+    canvas = document.createElement("canvas");
+    if (kind === "erasable") sharedErasableCanvas = canvas;
+    else sharedObjectScratchCanvas = canvas;
+  }
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  return canvas;
+}
+
+function drawWithOptionalMasks(
+  targetCtx: CanvasRenderingContext2D,
+  canvasW: number,
+  canvasH: number,
+  scaleFactor: number,
+  eraseMasks: MaskEraseAnnotation[] | undefined,
+  drawFn: (ctx: CanvasRenderingContext2D) => void
+) {
+  if (!eraseMasks || eraseMasks.length === 0) {
+    drawFn(targetCtx);
+    return;
+  }
+  const scratchW = targetCtx.canvas.width || canvasW;
+  const scratchH = targetCtx.canvas.height || canvasH;
+  const scratch = getScratchCanvas("object", scratchW, scratchH);
+  const sCtx = scratch?.getContext("2d");
+  if (!scratch || !sCtx) {
+    drawFn(targetCtx);
+    return;
+  }
+  const activeTransform =
+    typeof targetCtx.getTransform === "function"
+      ? targetCtx.getTransform()
+      : null;
+  sCtx.save();
+  sCtx.setTransform(1, 0, 0, 1, 0, 0);
+  sCtx.clearRect(0, 0, scratchW, scratchH);
+  if (activeTransform) {
+    sCtx.setTransform(activeTransform);
+  }
+  drawFn(sCtx);
+  for (const mask of eraseMasks) {
+    drawEraseMask(sCtx, mask, canvasW, canvasH, scaleFactor);
+  }
+  sCtx.restore();
+
+  targetCtx.save();
+  targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+  targetCtx.drawImage(scratch, 0, 0);
+  targetCtx.restore();
+}
+
+/**
+ * Computes the normalized bounding box (0..1) of a shape annotation.
+ */
+export function getShapeAnnotationBox(
+  ann: ShapeAnnotation
+): { x: number; y: number; w: number; h: number } {
+  const minX = Math.min(ann.start.x, ann.end.x);
+  const maxX = Math.max(ann.start.x, ann.end.x);
+  const minY = Math.min(ann.start.y, ann.end.y);
+  const maxY = Math.max(ann.start.y, ann.end.y);
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(0.02, maxX - minX),
+    h: Math.max(0.02, maxY - minY),
+  };
+}
+
+/**
+ * Computes the normalized bounding box (0..1) of a symbol annotation.
+ */
+export function getSymbolAnnotationBox(
+  ann: SymbolAnnotation,
+  pageWidthPt: number,
+  pageHeightPt: number
+): { x: number; y: number; w: number; h: number } {
+  const safeW = Math.max(1, pageWidthPt);
+  const safeH = Math.max(1, pageHeightPt);
+  const d = Math.max(12, ann.size);
+  const w = Math.max(0.02, d / safeW);
+  const h = Math.max(0.02, d / safeH);
+  return {
+    x: ann.position.x - w / 2,
+    y: ann.position.y - h / 2,
+    w,
+    h,
+  };
+}
+
 /**
  * Draws all annotations onto a target canvas context.
- * `pageWidthPt` defines the scale factor between PDF points and canvas pixels.
+ * Global `erase_mask` strokes ONLY erase pen strokes, highlighter strokes, and symbols —
+ * images, shapes, and text are protected and can only be removed via Delete or their
+ * own per-object `eraseMasks`.
  */
 export function renderAnnotationsToCanvas(
   ctx: CanvasRenderingContext2D,
   canvasW: number,
   canvasH: number,
   pageWidthPt: number,
-  annotations: PageAnnotation[]
+  annotations: PageAnnotation[],
+  onImageLoaded?: () => void
 ) {
   if (!annotations.length || pageWidthPt <= 0) return;
   const scaleFactor = canvasW / pageWidthPt;
 
-  for (const ann of annotations) {
+  const hasGlobalEraseMask = annotations.some((a) => a.kind === "erase_mask");
+
+  const drawSingle = (targetCtx: CanvasRenderingContext2D, ann: PageAnnotation) => {
     if (ann.kind === "pen" || ann.kind === "highlighter") {
-      drawStroke(ctx, ann, canvasW, canvasH, scaleFactor);
+      drawStroke(targetCtx, ann, canvasW, canvasH, scaleFactor);
     } else if (ann.kind === "erase_mask") {
-      drawEraseMask(ctx, ann, canvasW, canvasH, scaleFactor);
+      drawEraseMask(targetCtx, ann, canvasW, canvasH, scaleFactor);
     } else if (
       ann.kind === "rect" ||
       ann.kind === "ellipse" ||
       ann.kind === "line" ||
       ann.kind === "arrow"
     ) {
-      drawShape(ctx, ann, canvasW, canvasH, scaleFactor);
+      drawWithOptionalMasks(targetCtx, canvasW, canvasH, scaleFactor, ann.eraseMasks, (c) =>
+        drawShape(c, ann, canvasW, canvasH, scaleFactor)
+      );
+    } else if (ann.kind === "image") {
+      drawWithOptionalMasks(targetCtx, canvasW, canvasH, scaleFactor, ann.eraseMasks, (c) =>
+        drawImageAnnotation(c, ann, canvasW, canvasH, onImageLoaded, scaleFactor)
+      );
+    } else if (ann.kind === "table") {
+      drawWithOptionalMasks(targetCtx, canvasW, canvasH, scaleFactor, ann.eraseMasks, (c) =>
+        drawTable(c, ann, canvasW, canvasH, scaleFactor)
+      );
+    } else if (ann.kind === "object3d") {
+      drawWithOptionalMasks(targetCtx, canvasW, canvasH, scaleFactor, ann.eraseMasks, (c) =>
+        drawStem3DObject(c, ann, canvasW, canvasH, scaleFactor)
+      );
     } else if (ann.kind === "text") {
-      drawText(ctx, ann, canvasW, canvasH, scaleFactor);
+      drawText(targetCtx, ann, canvasW, canvasH, scaleFactor);
     } else if (ann.kind === "symbol") {
-      drawSymbol(ctx, ann, canvasW, canvasH, scaleFactor);
+      drawWithOptionalMasks(targetCtx, canvasW, canvasH, scaleFactor, ann.eraseMasks, (c) =>
+        drawSymbol(c, ann, canvasW, canvasH, scaleFactor)
+      );
+    }
+  };
+
+  if (!hasGlobalEraseMask) {
+    for (const ann of annotations) {
+      drawSingle(ctx, ann);
+    }
+    return;
+  }
+
+  // Two-layer pass so global brush erase ONLY cuts through pen, highlighter, and symbol
+  const outW = ctx.canvas.width || canvasW;
+  const outH = ctx.canvas.height || canvasH;
+  const erasableCanvas = getScratchCanvas("erasable", outW, outH);
+  const eCtx = erasableCanvas?.getContext("2d");
+  const activeTransform =
+    typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
+
+  for (const ann of annotations) {
+    if (
+      ann.kind === "image" ||
+      ann.kind === "table" ||
+      ann.kind === "object3d" ||
+      ann.kind === "rect" ||
+      ann.kind === "ellipse" ||
+      ann.kind === "line" ||
+      ann.kind === "arrow" ||
+      ann.kind === "text"
+    ) {
+      drawSingle(ctx, ann);
+    }
+  }
+
+  if (erasableCanvas && eCtx) {
+    eCtx.save();
+    eCtx.setTransform(1, 0, 0, 1, 0, 0);
+    eCtx.clearRect(0, 0, outW, outH);
+    if (activeTransform) {
+      eCtx.setTransform(activeTransform);
+    }
+    for (const ann of annotations) {
+      if (
+        ann.kind === "pen" ||
+        ann.kind === "highlighter" ||
+        ann.kind === "symbol" ||
+        ann.kind === "erase_mask"
+      ) {
+        drawSingle(eCtx, ann);
+      }
+    }
+    eCtx.restore();
+
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(erasableCanvas, 0, 0);
+    ctx.restore();
+  } else {
+    for (const ann of annotations) {
+      if (ann.kind === "pen" || ann.kind === "highlighter" || ann.kind === "symbol") {
+        drawSingle(ctx, ann);
+      }
     }
   }
 }
@@ -365,6 +912,8 @@ export async function renderAnnotationsToPngBytes(
   annotations: PageAnnotation[],
   pixelScale = 2.5
 ): Promise<Uint8Array> {
+  await ensureAnnotationImagesLoaded(annotations);
+
   const maxDim = 2800;
   const scale = Math.min(
     pixelScale,
@@ -422,7 +971,9 @@ function pointToSegmentDistance(
 export function hitTestAnnotation(
   ann: PageAnnotation,
   pt: NormalizedPoint,
-  tolerance = 0.025
+  tolerance = 0.025,
+  pageWidthPt = 595.28,
+  pageHeightPt = 841.89
 ): boolean {
   if (ann.kind === "erase_mask") {
     return false;
@@ -458,16 +1009,22 @@ export function hitTestAnnotation(
     return Math.hypot(pt.x - ann.position.x, pt.y - ann.position.y) <= tolerance * 1.8;
   }
 
-  if (ann.kind === "text") {
-    const lines = ann.text.split("\n");
-    const maxChars = Math.max(...lines.map((l) => l.length), 1);
-    const approxW = Math.min(0.8, maxChars * 0.012 + 0.04);
-    const approxH = lines.length * 0.028 + 0.02;
+  if (ann.kind === "image" || ann.kind === "table" || ann.kind === "object3d") {
     return (
       pt.x >= ann.position.x - tolerance &&
-      pt.x <= ann.position.x + approxW + tolerance &&
+      pt.x <= ann.position.x + ann.width + tolerance &&
       pt.y >= ann.position.y - tolerance &&
-      pt.y <= ann.position.y + approxH + tolerance
+      pt.y <= ann.position.y + ann.height + tolerance
+    );
+  }
+
+  if (ann.kind === "text") {
+    const box = measureTextAnnotationBox(ann, pageWidthPt, pageHeightPt);
+    return (
+      pt.x >= box.x - tolerance &&
+      pt.x <= box.x + box.w + tolerance &&
+      pt.y >= box.y - tolerance &&
+      pt.y <= box.y + box.h + tolerance
     );
   }
 

@@ -204,7 +204,7 @@ export function ImagePreviewGrid({
             }`}
             style={
               activeImage.itemType === "blank"
-                ? { backgroundColor: activeImage.pageBgColor || "#ffffff" }
+                ? { backgroundColor: activeImage.pageBgColor || "#f6fdf9" }
                 : undefined
             }
           >
@@ -260,7 +260,7 @@ export function ImagePreviewGrid({
   return (
     <section
       aria-labelledby="selected-images-heading"
-      className="animate-fade-in-up mt-8 rounded-3xl border border-emerald-200/60 bg-white/80 p-5 sm:p-7 shadow-[0_14px_38px_-14px_rgba(16,185,129,0.16),0_2px_8px_rgba(15,23,42,0.04)] ring-1 ring-white/90 backdrop-blur-md"
+      className="animate-fade-in-up mt-8 rounded-3xl border border-zinc-200/80 bg-white/90 p-5 sm:p-7 shadow-sm shadow-zinc-900/[0.03] backdrop-blur-xs"
     >
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -271,7 +271,7 @@ export function ImagePreviewGrid({
             >
               Selected Pages
             </h2>
-            <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold tabular-nums text-emerald-700 ring-1 ring-emerald-200/70">
+            <span className="inline-flex items-center rounded-full bg-emerald-50/70 px-2.5 py-0.5 text-xs font-medium tabular-nums text-emerald-800 ring-1 ring-emerald-200/60">
               {images.length} {images.length === 1 ? "page" : "pages"}
             </span>
           </div>

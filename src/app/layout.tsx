@@ -23,7 +23,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#ecfdf5",
+  themeColor: "#f7f9f8",
   width: "device-width",
   initialScale: 1,
 };
@@ -35,7 +35,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`${inter.variable} ${playfairDisplay.variable}`}>
-      <body className="min-h-screen bg-docyon text-zinc-900 antialiased selection:bg-emerald-600 selection:text-white">
+      <body className="min-h-screen bg-docyon text-zinc-900 antialiased selection:bg-emerald-700 selection:text-white">
         {children}
       </body>
     </html>

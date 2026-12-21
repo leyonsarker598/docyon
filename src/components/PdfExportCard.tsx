@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
   Bold,
+  Check,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -117,7 +118,38 @@ export function PdfExportCard({
   onDownloadLast,
 }: PdfExportCardProps) {
   const [showOptions, setShowOptions] = useState(false);
+  const [fontMenuOpen, setFontMenuOpen] = useState(false);
+  const fontMenuRef = useRef<HTMLDivElement | null>(null);
   const captionStyle = editSettings.captionStyle;
+  const activeFontOption =
+    CAPTION_FONT_OPTIONS.find((f) => f.value === captionStyle.fontFamily) ??
+    CAPTION_FONT_OPTIONS[0];
+
+  useEffect(() => {
+    if (!fontMenuOpen) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        fontMenuRef.current &&
+        !fontMenuRef.current.contains(event.target as Node)
+      ) {
+        setFontMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setFontMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [fontMenuOpen]);
 
   const normalizedPreview = useMemo(
     () => normalizePdfFilename(filename),
@@ -185,7 +217,7 @@ export function PdfExportCard({
   return (
     <section
       aria-labelledby="pdf-export-heading"
-      className="animate-fade-in-up mt-6 rounded-3xl border border-emerald-200/60 bg-white/80 p-5 sm:p-7 shadow-[0_14px_38px_-14px_rgba(16,185,129,0.16),0_2px_8px_rgba(15,23,42,0.04)] ring-1 ring-white/90 backdrop-blur-md"
+      className="animate-fade-in-up mt-6 rounded-3xl border border-zinc-200/80 bg-white/90 p-5 sm:p-7 shadow-sm shadow-zinc-900/[0.03] backdrop-blur-xs"
     >
       {/* Collapsible Edit PDF Layout header */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-4">
@@ -194,13 +226,13 @@ export function PdfExportCard({
           onClick={() => setShowOptions((prev) => !prev)}
           aria-expanded={showOptions}
           aria-controls="pdf-edit-panel"
-          className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50/80 px-3 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-100"
+          className="inline-flex items-center gap-2 rounded-xl border border-zinc-200/90 bg-zinc-50/80 px-3.5 py-1.5 text-xs font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-100/80"
         >
-          <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-600" aria-hidden="true" />
+          <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-700/85" aria-hidden="true" />
           <span>Edit PDF Layout</span>
           <ChevronDown
             className={cn(
-              "h-3.5 w-3.5 text-zinc-500 transition-transform duration-150",
+              "h-3.5 w-3.5 text-zinc-400 transition-transform duration-150",
               showOptions && "rotate-180"
             )}
             aria-hidden="true"
@@ -226,14 +258,14 @@ export function PdfExportCard({
       {showOptions && (
         <div
           id="pdf-edit-panel"
-          className="mb-5 grid grid-cols-1 gap-4 rounded-xl border border-zinc-100 bg-zinc-50/70 p-4 sm:grid-cols-2 lg:grid-cols-4"
+          className="mb-5 grid grid-cols-1 gap-4 rounded-2xl border border-zinc-200/80 bg-[#f8faf9] p-4 sm:grid-cols-2 lg:grid-cols-4"
         >
           {/* Page Size */}
           <div>
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
               Page size
             </p>
-            <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+            <div className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5">
               {PAGE_SIZE_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -243,7 +275,7 @@ export function PdfExportCard({
                   className={cn(
                     "flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors",
                     editSettings.pageSize === opt.value
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:text-zinc-900"
                   )}
                 >
@@ -255,9 +287,9 @@ export function PdfExportCard({
 
           {/* Custom Page Ratio presets + W:H inputs (shown when pageSize === "ratio") */}
           {editSettings.pageSize === "ratio" && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200/80 bg-white px-3 py-2.5 sm:col-span-2 lg:col-span-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/90 bg-white px-3 py-2.5 sm:col-span-2 lg:col-span-4">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                <span className="mr-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
                   Page ratio
                 </span>
                 {PAGE_RATIO_PRESETS.map((preset) => {
@@ -282,8 +314,8 @@ export function PdfExportCard({
                       className={cn(
                         "rounded-md border px-2 py-1 text-xs font-medium tabular-nums transition-colors",
                         isActive
-                          ? "border-zinc-900 bg-zinc-900 text-white"
-                          : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
+                          ? "border-emerald-700 bg-emerald-700 text-white"
+                          : "border-zinc-200 bg-zinc-50/70 text-zinc-700 hover:border-zinc-300 hover:bg-zinc-100"
                       )}
                     >
                       {preset.label}
@@ -317,9 +349,9 @@ export function PdfExportCard({
                       });
                     }
                   }}
-                  className="w-14 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-center text-xs tabular-nums text-zinc-900 focus:border-zinc-400 focus:bg-white focus:outline-none"
+                  className="w-14 rounded-md border border-zinc-200 bg-zinc-50/70 px-2 py-1 text-center text-xs tabular-nums text-zinc-900 focus:border-emerald-600 focus:bg-white focus:outline-none"
                 />
-                <span className="text-xs font-semibold text-zinc-400">:</span>
+                <span className="text-xs font-medium text-zinc-400">:</span>
                 <input
                   id="ratio-height"
                   type="number"
@@ -341,7 +373,7 @@ export function PdfExportCard({
                       });
                     }
                   }}
-                  className="w-14 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1 text-center text-xs tabular-nums text-zinc-900 focus:border-zinc-400 focus:bg-white focus:outline-none"
+                  className="w-14 rounded-md border border-zinc-200 bg-zinc-50/70 px-2 py-1 text-center text-xs tabular-nums text-zinc-900 focus:border-emerald-600 focus:bg-white focus:outline-none"
                 />
               </div>
             </div>
@@ -349,10 +381,10 @@ export function PdfExportCard({
 
           {/* Orientation */}
           <div className={cn(editSettings.pageSize === "fit" && "opacity-50")}>
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
               Orientation
             </p>
-            <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+            <div className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5">
               {ORIENTATION_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -362,7 +394,7 @@ export function PdfExportCard({
                   className={cn(
                     "flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed",
                     editSettings.orientation === opt.value
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:text-zinc-900"
                   )}
                 >
@@ -374,10 +406,10 @@ export function PdfExportCard({
 
           {/* Margins */}
           <div>
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
               Margins
             </p>
-            <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+            <div className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5">
               {MARGIN_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -387,7 +419,7 @@ export function PdfExportCard({
                   className={cn(
                     "flex-1 rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors",
                     editSettings.marginPt === opt.value
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:text-zinc-900"
                   )}
                 >
@@ -399,10 +431,10 @@ export function PdfExportCard({
 
           {/* Image Fit */}
           <div className={cn(editSettings.pageSize === "fit" && "opacity-50")}>
-            <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+            <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
               Image fit
             </p>
-            <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+            <div className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5">
               {FIT_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
@@ -412,7 +444,7 @@ export function PdfExportCard({
                   className={cn(
                     "flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed",
                     editSettings.fitMode === opt.value
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:text-zinc-900"
                   )}
                 >
@@ -424,7 +456,7 @@ export function PdfExportCard({
 
           {/* Quick switches & rotate-all */}
           <div className="flex flex-wrap items-center gap-2 pt-1 sm:col-span-2 lg:col-span-4">
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300">
               <input
                 type="checkbox"
                 checked={editSettings.pageNumbers}
@@ -432,12 +464,12 @@ export function PdfExportCard({
                 onChange={(e) =>
                   onEditSettingsChange({ pageNumbers: e.target.checked })
                 }
-                className="h-3.5 w-3.5 accent-zinc-900"
+                className="h-3.5 w-3.5 accent-emerald-700"
               />
               <span>Add page numbers</span>
             </label>
 
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300">
+            <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300">
               <input
                 type="checkbox"
                 checked={editSettings.grayscale}
@@ -445,7 +477,7 @@ export function PdfExportCard({
                 onChange={(e) =>
                   onEditSettingsChange({ grayscale: e.target.checked })
                 }
-                className="h-3.5 w-3.5 accent-zinc-900"
+                className="h-3.5 w-3.5 accent-emerald-700"
               />
               <span>Black &amp; white (grayscale)</span>
             </label>
@@ -454,7 +486,7 @@ export function PdfExportCard({
               type="button"
               disabled={isGenerating}
               onClick={onRotateAll}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200/90 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:border-zinc-300 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCw className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
               <span>Rotate all 90°</span>
@@ -466,11 +498,11 @@ export function PdfExportCard({
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="global-photo-scale"
-                className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500"
+                className="text-[11px] font-medium uppercase tracking-wider text-zinc-500"
               >
                 Photo Size (ratio locked)
               </label>
-              <span className="text-xs font-semibold tabular-nums text-zinc-800">
+              <span className="text-xs font-semibold tabular-nums text-emerald-700">
                 {editSettings.imageScale}%
               </span>
             </div>
@@ -487,9 +519,9 @@ export function PdfExportCard({
                 onChange={(e) =>
                   onEditSettingsChange({ imageScale: Number(e.target.value) })
                 }
-                className="h-1.5 min-w-[160px] flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-zinc-900 disabled:cursor-not-allowed disabled:opacity-50"
+                className="h-1.5 min-w-[160px] flex-1 cursor-pointer appearance-none rounded-full bg-zinc-200 accent-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
               />
-              <div className="flex rounded-lg border border-zinc-200 bg-white p-0.5">
+              <div className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5">
                 {[50, 75, 100].map((preset) => (
                   <button
                     key={preset}
@@ -499,7 +531,7 @@ export function PdfExportCard({
                     className={cn(
                       "rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors",
                       editSettings.imageScale === preset
-                        ? "bg-zinc-900 text-white shadow-2xs"
+                        ? "bg-emerald-700 text-white shadow-2xs"
                         : "text-zinc-600 hover:text-zinc-900"
                     )}
                   >
@@ -515,52 +547,109 @@ export function PdfExportCard({
 
           {/* Caption Formatting */}
           <div className="border-t border-zinc-200/70 pt-4 sm:col-span-2 lg:col-span-4">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                Caption Style
-              </p>
-              <label className="sr-only" htmlFor="caption-font-family">
-                Caption font style
-              </label>
-              <select
-                id="caption-font-family"
-                value={captionStyle.fontFamily}
-                disabled={isGenerating}
-                onChange={(e) =>
-                  onCaptionStyleChange({
-                    fontFamily: e.target.value as CaptionFontFamily,
-                  })
-                }
-                style={{
-                  fontFamily:
-                    CAPTION_FONT_OPTIONS.find(
-                      (f) => f.value === captionStyle.fontFamily
-                    )?.cssFamily ?? CAPTION_FONT_OPTIONS[0].cssFamily,
-                }}
-                className="cursor-pointer rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 shadow-2xs transition-colors hover:border-zinc-300 focus:border-zinc-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {CAPTION_FONT_OPTIONS.map((font) => (
-                  <option
-                    key={font.value}
-                    value={font.value}
-                    style={{ fontFamily: font.cssFamily }}
-                  >
-                    {font.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <p className="mb-2.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              Caption Style
+            </p>
 
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Styled Font Family dropdown (placed before font size in one line) */}
+              <div ref={fontMenuRef} className="relative">
+                <button
+                  type="button"
+                  id="caption-font-family"
+                  disabled={isGenerating}
+                  aria-haspopup="listbox"
+                  aria-expanded={fontMenuOpen}
+                  aria-label={`Caption font: ${activeFontOption.label}`}
+                  onClick={() => setFontMenuOpen((prev) => !prev)}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const currentIdx = CAPTION_FONT_OPTIONS.findIndex(
+                        (f) => f.value === captionStyle.fontFamily
+                      );
+                      const delta = e.key === "ArrowDown" ? 1 : -1;
+                      const nextIdx =
+                        (currentIdx + delta + CAPTION_FONT_OPTIONS.length) %
+                        CAPTION_FONT_OPTIONS.length;
+                      onCaptionStyleChange({
+                        fontFamily: CAPTION_FONT_OPTIONS[nextIdx].value as CaptionFontFamily,
+                      });
+                    }
+                  }}
+                  className={cn(
+                    "inline-flex h-8 min-w-[164px] cursor-pointer items-center justify-between gap-2 rounded-lg border bg-white px-2.5 text-xs font-medium text-zinc-800 shadow-2xs transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                    fontMenuOpen
+                      ? "border-emerald-600 ring-2 ring-emerald-100/80"
+                      : "border-zinc-200/90 hover:border-zinc-300 hover:bg-zinc-50/70"
+                  )}
+                >
+                  <span
+                    className="truncate"
+                    style={{ fontFamily: activeFontOption.cssFamily }}
+                  >
+                    {activeFontOption.label}
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform duration-150",
+                      fontMenuOpen && "rotate-180 text-emerald-700"
+                    )}
+                    aria-hidden="true"
+                  />
+                </button>
+
+                {fontMenuOpen && (
+                  <ul
+                    role="listbox"
+                    aria-labelledby="caption-font-family"
+                    className="absolute left-0 top-full z-30 mt-1.5 min-w-[184px] overflow-hidden rounded-xl border border-zinc-200/90 bg-white p-1 shadow-lg shadow-zinc-900/10"
+                  >
+                    {CAPTION_FONT_OPTIONS.map((font) => {
+                      const isSelected = font.value === captionStyle.fontFamily;
+                      return (
+                        <li key={font.value} role="option" aria-selected={isSelected}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onCaptionStyleChange({
+                                fontFamily: font.value as CaptionFontFamily,
+                              });
+                              setFontMenuOpen(false);
+                            }}
+                            className={cn(
+                              "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+                              isSelected
+                                ? "bg-emerald-50 font-medium text-emerald-900"
+                                : "text-zinc-700 hover:bg-zinc-100/80 hover:text-zinc-900"
+                            )}
+                          >
+                            <span style={{ fontFamily: font.cssFamily }}>
+                              {font.label}
+                            </span>
+                            {isSelected && (
+                              <Check
+                                className="h-3.5 w-3.5 shrink-0 text-emerald-700"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
               {/* Font size (pt) */}
               <div className="flex items-center gap-1.5">
                 <label
                   htmlFor="caption-font-size"
-                  className="text-xs font-medium text-zinc-600"
+                  className="text-xs font-medium text-zinc-500"
                 >
                   Size
                 </label>
-                <div className="flex items-center overflow-hidden rounded-lg border border-zinc-200 bg-white">
+                <div className="flex h-8 items-center overflow-hidden rounded-lg border border-zinc-200/90 bg-white focus-within:border-emerald-600 focus-within:ring-2 focus-within:ring-emerald-100/80">
                   <input
                     id="caption-font-size"
                     type="number"
@@ -577,9 +666,9 @@ export function PdfExportCard({
                         });
                       }
                     }}
-                    className="w-14 px-2 py-1.5 text-center text-xs tabular-nums text-zinc-900 focus:outline-none"
+                    className="w-12 px-2 py-1 text-center text-xs tabular-nums text-zinc-900 focus:outline-none"
                   />
-                  <span className="border-l border-zinc-200 bg-zinc-50 px-2 py-1.5 text-[11px] font-medium text-zinc-500 select-none">
+                  <span className="flex h-full items-center border-l border-zinc-100 bg-zinc-50 px-2 text-[11px] font-medium text-zinc-500 select-none">
                     pt
                   </span>
                 </div>
@@ -587,7 +676,7 @@ export function PdfExportCard({
 
               {/* Bold / Italic toggles */}
               <div
-                className="flex rounded-lg border border-zinc-200 bg-white p-0.5"
+                className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5"
                 role="group"
                 aria-label="Caption emphasis"
               >
@@ -603,7 +692,7 @@ export function PdfExportCard({
                   className={cn(
                     "inline-flex h-7 w-8 items-center justify-center rounded-md transition-colors",
                     captionStyle.bold
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
                   )}
                 >
@@ -621,7 +710,7 @@ export function PdfExportCard({
                   className={cn(
                     "inline-flex h-7 w-8 items-center justify-center rounded-md transition-colors",
                     captionStyle.italic
-                      ? "bg-zinc-900 text-white shadow-2xs"
+                      ? "bg-emerald-700 text-white shadow-2xs"
                       : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
                   )}
                 >
@@ -631,7 +720,7 @@ export function PdfExportCard({
 
               {/* Alignment */}
               <div
-                className="flex rounded-lg border border-zinc-200 bg-white p-0.5"
+                className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5"
                 role="group"
                 aria-label="Caption alignment"
               >
@@ -647,7 +736,7 @@ export function PdfExportCard({
                     className={cn(
                       "inline-flex h-7 w-8 items-center justify-center rounded-md transition-colors",
                       captionStyle.align === opt.value
-                        ? "bg-zinc-900 text-white shadow-2xs"
+                        ? "bg-emerald-700 text-white shadow-2xs"
                         : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
                     )}
                   >
@@ -666,7 +755,7 @@ export function PdfExportCard({
 
               {/* Position (Top / Bottom) */}
               <div
-                className="flex rounded-lg border border-zinc-200 bg-white p-0.5"
+                className="flex rounded-lg border border-zinc-200/90 bg-white p-0.5"
                 role="group"
                 aria-label="Caption position"
               >
@@ -680,9 +769,9 @@ export function PdfExportCard({
                       onCaptionStyleChange({ position: opt.value })
                     }
                     className={cn(
-                      "rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
+                      "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium transition-colors",
                       captionStyle.position === opt.value
-                        ? "bg-zinc-900 text-white shadow-2xs"
+                        ? "bg-emerald-700 text-white shadow-2xs"
                         : "text-zinc-600 hover:text-zinc-900"
                     )}
                   >
@@ -711,7 +800,7 @@ export function PdfExportCard({
             </span>
           </div>
 
-          <div className="flex overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/70 transition-colors focus-within:border-zinc-400 focus-within:bg-white focus-within:ring-2 focus-within:ring-zinc-200">
+          <div className="flex overflow-hidden rounded-xl border border-zinc-200 bg-zinc-50/60 transition-colors focus-within:border-emerald-600 focus-within:bg-white focus-within:ring-2 focus-within:ring-emerald-100/80">
             <input
               id="pdf-filename-input"
               type="text"
@@ -749,10 +838,10 @@ export function PdfExportCard({
             onClick={onAnnotate}
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-800 shadow-2xs transition-all hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <PenTool className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+            <PenTool className="h-4 w-4 text-emerald-700" aria-hidden="true" />
             <span>Draw &amp; Annotate</span>
             {annotationCount > 0 && (
-              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-gradient-to-r from-emerald-600 to-teal-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+              <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-emerald-700 px-1.5 text-[10px] font-semibold tabular-nums text-white">
                 {annotationCount}
               </span>
             )}
@@ -764,7 +853,7 @@ export function PdfExportCard({
             onClick={onPreview}
             className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-sm font-medium text-zinc-800 shadow-2xs transition-all hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Eye className="h-4 w-4" aria-hidden="true" />
+            <Eye className="h-4 w-4 text-teal-700" aria-hidden="true" />
             <span>Preview PDF</span>
           </button>
 
@@ -772,7 +861,7 @@ export function PdfExportCard({
             type="button"
             disabled={imageCount === 0 || isGenerating}
             onClick={onGenerate}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 via-green-600 to-teal-600 px-6 py-2.5 text-sm font-medium text-white shadow-sm shadow-emerald-500/25 transition-all hover:from-emerald-700 hover:via-green-700 hover:to-teal-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:from-zinc-300 disabled:to-zinc-300 disabled:text-zinc-500 disabled:shadow-none"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 px-6 py-2.5 text-sm font-medium text-white shadow-xs transition-all hover:from-emerald-800 hover:to-teal-800 active:scale-[0.99] disabled:cursor-not-allowed disabled:from-zinc-300 disabled:to-zinc-300 disabled:text-zinc-500 disabled:shadow-none"
           >
             {isGenerating ? (
               <>
@@ -792,7 +881,7 @@ export function PdfExportCard({
       {/* Progress Indicator */}
       {isGenerating && progress && (
         <div
-          className="mt-5 rounded-xl border border-zinc-100 bg-zinc-50/80 p-3.5"
+          className="mt-5 rounded-xl border border-zinc-200/80 bg-[#f8faf9] p-3.5"
           role="status"
           aria-live="polite"
         >
@@ -804,13 +893,13 @@ export function PdfExportCard({
                 ? "Preparing images..."
                 : `Processing image ${progress.current} of ${progress.total}: ${progress.currentFileName}`}
             </span>
-            <span className="shrink-0 tabular-nums font-semibold text-zinc-900">
+            <span className="shrink-0 tabular-nums font-semibold text-emerald-700">
               {progress.percent}%
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
             <div
-              className="h-full rounded-full bg-zinc-900 transition-all duration-200 ease-out"
+              className="h-full rounded-full bg-gradient-to-r from-emerald-600 to-teal-600 transition-all duration-200 ease-out"
               style={{ width: `${Math.max(4, progress.percent)}%` }}
             />
           </div>
@@ -819,17 +908,17 @@ export function PdfExportCard({
 
       {/* Post-generation success summary */}
       {!isGenerating && lastResult && (
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-950">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200/60 bg-emerald-50/45 px-4 py-3 text-sm text-zinc-900">
           <div className="flex items-start gap-2.5">
             <CheckCircle2
-              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600"
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
               aria-hidden="true"
             />
             <div>
               <p className="font-medium leading-snug">
                 {lastResult.filename} is ready
               </p>
-              <p className="mt-0.5 text-xs text-emerald-800/90 tabular-nums">
+              <p className="mt-0.5 text-xs text-zinc-600 tabular-nums">
                 {lastResult.pageCount}{" "}
                 {lastResult.pageCount === 1 ? "page" : "pages"} ·{" "}
                 {formatFileSize(lastResult.sizeBytes)}
@@ -843,7 +932,7 @@ export function PdfExportCard({
             <button
               type="button"
               onClick={onPreview}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100/70"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Preview</span>
