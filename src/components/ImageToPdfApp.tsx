@@ -16,6 +16,7 @@ import {
 import { Header } from "./Header";
 import { StatsBar, type StatsData } from "./StatsBar";
 import { FacebookCard } from "./FacebookCard";
+import { BlankPageCard } from "./BlankPageCard";
 import { UploadCard } from "./UploadCard";
 import { ImagePreviewGrid } from "./ImagePreviewGrid";
 import type {
@@ -852,19 +853,21 @@ export function ImageToPdfApp({ appVersion = "1.0.0" }: { appVersion?: string })
     ): string => {
       const isStartingBlankOnly = imagesRef.current.length === 0;
       const chosenColor = bgColor || lastBlankColorRef.current || "#f6fdf9";
-      const chosenOrientation: "portrait" | "landscape" = isStartingBlankOnly
-        ? "landscape"
-        : orientation || lastBlankOrientationRef.current || "landscape";
+      const chosenOrientation: "portrait" | "landscape" =
+        orientation ||
+        (isStartingBlankOnly
+          ? "landscape"
+          : lastBlankOrientationRef.current || "landscape");
 
       lastBlankColorRef.current = chosenColor;
       lastBlankOrientationRef.current = chosenOrientation;
 
-      // Starting with a blank page only defaults the deck ratio to 16:9 (landscape)
+      // Starting with a blank page defaults to 16:9 (landscape) or user-selected orientation
       if (isStartingBlankOnly) {
         setEditSettings((prev) => ({
           ...prev,
-          pageSize: "ratio",
-          orientation: "landscape",
+          pageSize: chosenOrientation === "landscape" ? "ratio" : "a4",
+          orientation: chosenOrientation,
           customRatio: { width: 16, height: 9 },
         }));
       }
@@ -1251,12 +1254,25 @@ export function ImageToPdfApp({ appVersion = "1.0.0" }: { appVersion?: string })
 
   return (
     <div className="flex min-h-screen flex-col">
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 sm:py-14 lg:px-8">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 sm:py-14 lg:px-8">
         <Header />
         <StatsBar stats={stats} />
 
-        {/* Primary two-column input area */}
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 md:gap-6">
+        {/* Primary three-column input area: 1) Upload Files, 2) Blank Page, 3) Facebook Post */}
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-3 md:gap-6">
+          <UploadCard
+            disabled={isGenerating}
+            isImporting={isImportingDocs}
+            importProgressText={importProgressText}
+            onFilesSelected={handleFilesSelected}
+            sectionRef={uploadSectionRef}
+          />
+          <BlankPageCard
+            disabled={isGenerating}
+            onAddBlankPage={(bgColor, orientation) =>
+              handleAddBlankPage(undefined, bgColor, orientation)
+            }
+          />
           <FacebookCard
             apiConfigured={apiConfigured}
             isFetching={isFetchingFb}
@@ -1265,28 +1281,9 @@ export function ImageToPdfApp({ appVersion = "1.0.0" }: { appVersion?: string })
             onClearError={() => setFbError(null)}
             onFocusUpload={handleFocusUpload}
           />
-          <UploadCard
-            disabled={isGenerating}
-            isImporting={isImportingDocs}
-            importProgressText={importProgressText}
-            onFilesSelected={handleFilesSelected}
-            sectionRef={uploadSectionRef}
-          />
         </div>
 
         {/* Selected Images preview & drag-and-drop reordering */}
-        {images.length === 0 && (
-          <div className="mt-5 flex justify-center">
-            <button
-              type="button"
-              onClick={() => handleAddBlankPage()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200/90 bg-white/90 px-4 py-2 text-xs font-medium text-zinc-700 shadow-2xs backdrop-blur-xs transition-all hover:border-emerald-300/80 hover:bg-emerald-50/40 hover:text-emerald-900"
-            >
-              <span>+ Start with a blank page</span>
-            </button>
-          </div>
-        )}
-
         <ImagePreviewGrid
           images={images}
           disabled={isGenerating}
