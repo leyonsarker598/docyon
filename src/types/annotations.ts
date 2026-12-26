@@ -1,4 +1,5 @@
 export type AnnotationTool =
+  | "select"
   | "pan"
   | "laser"
   | "pen"
@@ -13,6 +14,8 @@ export type AnnotationTool =
   | "line"
   | "arrow"
   | "symbol";
+
+export type SelectMode = "box" | "lasso";
 
 export type EraserMode = "magnetic" | "brush";
 

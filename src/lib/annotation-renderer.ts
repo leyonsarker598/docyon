@@ -1030,3 +1030,251 @@ export function hitTestAnnotation(
 
   return false;
 }
+
+export interface NormalizedBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Returns the normalized bounding box (0..1 relative to page) for any selectable annotation.
+ */
+export function getAnnotationBox(
+  ann: PageAnnotation,
+  pageWidthPt = 595.28,
+  pageHeightPt = 841.89
+): NormalizedBox | null {
+  if (ann.kind === "erase_mask") return null;
+
+  if (ann.kind === "pen" || ann.kind === "highlighter") {
+    if (ann.points.length === 0) return null;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of ann.points) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+    const padX = Math.max(0.008, (ann.size * (ann.kind === "highlighter" ? 1.6 : 0.6)) / Math.max(1, pageWidthPt));
+    const padY = Math.max(0.008, (ann.size * (ann.kind === "highlighter" ? 1.6 : 0.6)) / Math.max(1, pageHeightPt));
+    return {
+      x: minX - padX,
+      y: minY - padY,
+      w: Math.max(0.016, maxX - minX + padX * 2),
+      h: Math.max(0.016, maxY - minY + padY * 2),
+    };
+  }
+
+  if (
+    ann.kind === "rect" ||
+    ann.kind === "ellipse" ||
+    ann.kind === "line" ||
+    ann.kind === "arrow"
+  ) {
+    return getShapeAnnotationBox(ann);
+  }
+
+  if (ann.kind === "symbol") {
+    return getSymbolAnnotationBox(ann, pageWidthPt, pageHeightPt);
+  }
+
+  if (ann.kind === "text") {
+    return measureTextAnnotationBox(ann, pageWidthPt, pageHeightPt);
+  }
+
+  if (ann.kind === "image" || ann.kind === "table" || ann.kind === "object3d") {
+    return {
+      x: ann.position.x,
+      y: ann.position.y,
+      w: ann.width,
+      h: ann.height,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Computes the union bounding box around one or more annotations.
+ */
+export function getCombinedAnnotationsBox(
+  anns: PageAnnotation[],
+  pageWidthPt = 595.28,
+  pageHeightPt = 841.89
+): NormalizedBox | null {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let found = false;
+
+  for (const ann of anns) {
+    const b = getAnnotationBox(ann, pageWidthPt, pageHeightPt);
+    if (!b) continue;
+    found = true;
+    if (b.x < minX) minX = b.x;
+    if (b.y < minY) minY = b.y;
+    if (b.x + b.w > maxX) maxX = b.x + b.w;
+    if (b.y + b.h > maxY) maxY = b.y + b.h;
+  }
+
+  if (!found) return null;
+  return {
+    x: minX,
+    y: minY,
+    w: Math.max(0.015, maxX - minX),
+    h: Math.max(0.015, maxY - minY),
+  };
+}
+
+export function boxesIntersect(a: NormalizedBox, b: NormalizedBox): boolean {
+  return (
+    a.x <= b.x + b.w &&
+    a.x + a.w >= b.x &&
+    a.y <= b.y + b.h &&
+    a.y + a.h >= b.y
+  );
+}
+
+/**
+ * Ray-casting point-in-polygon check for free-form lasso selection.
+ */
+export function isPointInPolygon(
+  pt: NormalizedPoint,
+  polygon: NormalizedPoint[]
+): boolean {
+  if (polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersect =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi || 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Checks whether an annotation falls inside a drawn free-form lasso polygon.
+ */
+export function annotationMatchesLasso(
+  ann: PageAnnotation,
+  polygon: NormalizedPoint[],
+  pageWidthPt = 595.28,
+  pageHeightPt = 841.89
+): boolean {
+  if (polygon.length < 3 || ann.kind === "erase_mask") return false;
+  if (ann.kind === "pen" || ann.kind === "highlighter") {
+    if (ann.points.some((p) => isPointInPolygon(p, polygon))) return true;
+  }
+  const box = getAnnotationBox(ann, pageWidthPt, pageHeightPt);
+  if (!box) return false;
+  const samplePoints: NormalizedPoint[] = [
+    { x: box.x + box.w / 2, y: box.y + box.h / 2 },
+    { x: box.x, y: box.y },
+    { x: box.x + box.w, y: box.y },
+    { x: box.x, y: box.y + box.h },
+    { x: box.x + box.w, y: box.y + box.h },
+  ];
+  return samplePoints.some((p) => isPointInPolygon(p, polygon));
+}
+
+function mapPointBetweenBoxes(
+  p: NormalizedPoint,
+  fromBox: NormalizedBox,
+  toBox: NormalizedBox
+): NormalizedPoint {
+  const sx = toBox.w / Math.max(0.001, fromBox.w);
+  const sy = toBox.h / Math.max(0.001, fromBox.h);
+  return {
+    x: toBox.x + (p.x - fromBox.x) * sx,
+    y: toBox.y + (p.y - fromBox.y) * sy,
+  };
+}
+
+function mapEraseMasksBetweenBoxes(
+  masks: MaskEraseAnnotation[] | undefined,
+  fromBox: NormalizedBox,
+  toBox: NormalizedBox
+): MaskEraseAnnotation[] | undefined {
+  if (!masks || masks.length === 0) return masks;
+  const avgScale = (toBox.w / Math.max(0.001, fromBox.w) + toBox.h / Math.max(0.001, fromBox.h)) / 2;
+  return masks.map((m) => ({
+    ...m,
+    size: Math.max(2, m.size * avgScale),
+    points: m.points.map((p) => mapPointBetweenBoxes(p, fromBox, toBox)),
+  }));
+}
+
+/**
+ * Translates and freely scales any annotation from its snapshot group box into `toBox`.
+ */
+export function transformAnnotationFromGroup(
+  origAnn: PageAnnotation,
+  fromBox: NormalizedBox,
+  toBox: NormalizedBox
+): PageAnnotation {
+  const sx = toBox.w / Math.max(0.001, fromBox.w);
+  const sy = toBox.h / Math.max(0.001, fromBox.h);
+  const avgScale = (sx + sy) / 2;
+
+  if (origAnn.kind === "pen" || origAnn.kind === "highlighter") {
+    return {
+      ...origAnn,
+      size: Math.max(1, Math.min(48, origAnn.size * avgScale)),
+      points: origAnn.points.map((p) => mapPointBetweenBoxes(p, fromBox, toBox)),
+    };
+  }
+
+  if (
+    origAnn.kind === "rect" ||
+    origAnn.kind === "ellipse" ||
+    origAnn.kind === "line" ||
+    origAnn.kind === "arrow"
+  ) {
+    return {
+      ...origAnn,
+      start: mapPointBetweenBoxes(origAnn.start, fromBox, toBox),
+      end: mapPointBetweenBoxes(origAnn.end, fromBox, toBox),
+      eraseMasks: mapEraseMasksBetweenBoxes(origAnn.eraseMasks, fromBox, toBox),
+    };
+  }
+
+  if (origAnn.kind === "symbol") {
+    return {
+      ...origAnn,
+      position: mapPointBetweenBoxes(origAnn.position, fromBox, toBox),
+      size: Math.max(12, Math.min(180, origAnn.size * avgScale)),
+      eraseMasks: mapEraseMasksBetweenBoxes(origAnn.eraseMasks, fromBox, toBox),
+    };
+  }
+
+  if (origAnn.kind === "text") {
+    return {
+      ...origAnn,
+      position: mapPointBetweenBoxes(origAnn.position, fromBox, toBox),
+      size: Math.max(8, Math.min(140, origAnn.size * avgScale)),
+    };
+  }
+
+  if (origAnn.kind === "image" || origAnn.kind === "table" || origAnn.kind === "object3d") {
+    return {
+      ...origAnn,
+      position: mapPointBetweenBoxes(origAnn.position, fromBox, toBox),
+      width: Math.max(0.02, origAnn.width * sx),
+      height: Math.max(0.02, origAnn.height * sy),
+      eraseMasks: mapEraseMasksBetweenBoxes(origAnn.eraseMasks, fromBox, toBox),
+    };
+  }
+
+  return origAnn;
+}

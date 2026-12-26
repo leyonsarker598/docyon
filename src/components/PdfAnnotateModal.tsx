@@ -33,10 +33,12 @@ import {
   Highlighter,
   ImagePlus,
   Italic,
+  Lasso,
   Loader2,
   Maximize2,
   Minimize2,
   Minus,
+  MousePointer2,
   MoveUpRight,
   PenTool,
   Pencil,
@@ -49,6 +51,7 @@ import {
   Sigma,
   SlidersHorizontal,
   Square,
+  SquareDashed,
   Table2,
   Trash2,
   Type,
@@ -83,6 +86,7 @@ import {
   type Object3DAnnotation,
   type PageAnnotation,
   type PenStyle,
+  type SelectMode,
   type ShapeAnnotation,
   type Stem3DKind,
   type SymbolAnnotation,
@@ -93,12 +97,17 @@ import {
   type TextFontFamily,
 } from "@/types/annotations";
 import {
+  annotationMatchesLasso,
+  boxesIntersect,
+  getCombinedAnnotationsBox,
   getShapeAnnotationBox,
   getSymbolAnnotationBox,
   getTextFontCss,
   hitTestAnnotation,
   measureTextAnnotationBox,
   renderAnnotationsToCanvas,
+  transformAnnotationFromGroup,
+  type NormalizedBox,
 } from "@/lib/annotation-renderer";
 import { removeImageBackground } from "@/lib/background-removal";
 import {
@@ -188,6 +197,10 @@ export function PdfAnnotateModal({
   const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [selectedObject3DId, setSelectedObject3DId] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState<SelectMode>("box");
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
+  const [selectionDragBox, setSelectionDragBox] = useState<NormalizedBox | null>(null);
+  const [selectionLassoPts, setSelectionLassoPts] = useState<NormalizedPoint[]>([]);
   const [rotatingObject3DId, setRotatingObject3DId] = useState<string | null>(null);
   const [editingTableId, setEditingTableId] = useState<string | null>(null);
   const [tableRowsInput, setTableRowsInput] = useState<number>(3);
@@ -377,6 +390,19 @@ export function PdfAnnotateModal({
     pageDisplayW: number;
     pageDisplayH: number;
   } | null>(null);
+  const marqueeStartRef = useRef<NormalizedPoint | null>(null);
+  const lassoPtsRef = useRef<NormalizedPoint[]>([]);
+  const groupDragRef = useRef<{
+    mode: "move" | "resize";
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+    startClientX: number;
+    startClientY: number;
+    origBox: NormalizedBox;
+    origAnns: PageAnnotation[];
+    selectedSet: Set<string>;
+    pageDisplayW: number;
+    pageDisplayH: number;
+  } | null>(null);
   const isDrawingRef = useRef(false);
   const hasHighlightedOnceRef = useRef(false);
   const hasLaseredOnceRef = useRef(false);
@@ -449,6 +475,8 @@ export function PdfAnnotateModal({
           setSelectedTableId(null);
         } else if (selectedObject3DId) {
           setSelectedObject3DId(null);
+        } else if (multiSelectedIds.length > 0) {
+          setMultiSelectedIds([]);
         } else if (isFullscreen) {
           setIsFullscreen(false);
           if (document.fullscreenElement) {
@@ -466,7 +494,8 @@ export function PdfAnnotateModal({
           selectedShapeId ||
           selectedSymbolId ||
           selectedTableId ||
-          selectedObject3DId) &&
+          selectedObject3DId ||
+          multiSelectedIds.length > 0) &&
         !pendingText &&
         !equationModal &&
         !editingTableId &&
@@ -478,35 +507,53 @@ export function PdfAnnotateModal({
           target?.tagName === "TEXTAREA" ||
           target?.isContentEditable;
         const currImg = images[pageIndex] ?? null;
-        const activeDeleteId =
-          selectedTextId ??
-          selectedImageId ??
-          selectedShapeId ??
-          selectedSymbolId ??
-          selectedTableId ??
-          selectedObject3DId;
-        if (!isTyping && currImg && activeDeleteId) {
+        if (!isTyping && currImg) {
           e.preventDefault();
           const currAnns = annotationsByImageId[currImg.id] ?? [];
-          const removed = currAnns.find((a) => a.id === activeDeleteId);
-          if (removed) {
-            onChangeAnnotations(
-              currImg.id,
-              currAnns.filter((a) => a.id !== activeDeleteId)
-            );
-            setRedoStacks((prev) => ({
-              ...prev,
-              [currImg.id]: [...(prev[currImg.id] ?? []), removed],
-            }));
+          if (multiSelectedIds.length > 0) {
+            const idSet = new Set(multiSelectedIds);
+            const removed = currAnns.filter((a) => idSet.has(a.id));
+            if (removed.length > 0) {
+              onChangeAnnotations(
+                currImg.id,
+                currAnns.filter((a) => !idSet.has(a.id))
+              );
+              setRedoStacks((prev) => ({
+                ...prev,
+                [currImg.id]: [...(prev[currImg.id] ?? []), ...removed],
+              }));
+            }
+            setMultiSelectedIds([]);
+            return;
           }
-          setSelectedTextId(null);
-          setSelectedImageId(null);
-          setSelectedShapeId(null);
-          setSelectedSymbolId(null);
-          setSelectedTableId(null);
-          setSelectedObject3DId(null);
-          setObjectEraseTargetId(null);
-          return;
+          const activeDeleteId =
+            selectedTextId ??
+            selectedImageId ??
+            selectedShapeId ??
+            selectedSymbolId ??
+            selectedTableId ??
+            selectedObject3DId;
+          if (activeDeleteId) {
+            const removed = currAnns.find((a) => a.id === activeDeleteId);
+            if (removed) {
+              onChangeAnnotations(
+                currImg.id,
+                currAnns.filter((a) => a.id !== activeDeleteId)
+              );
+              setRedoStacks((prev) => ({
+                ...prev,
+                [currImg.id]: [...(prev[currImg.id] ?? []), removed],
+              }));
+            }
+            setSelectedTextId(null);
+            setSelectedImageId(null);
+            setSelectedShapeId(null);
+            setSelectedSymbolId(null);
+            setSelectedTableId(null);
+            setSelectedObject3DId(null);
+            setObjectEraseTargetId(null);
+            return;
+          }
         }
       }
       if (e.code === "Space" && !pendingText) {
@@ -546,9 +593,22 @@ export function PdfAnnotateModal({
           return;
         }
 
+        if (mod && key === "a" && tool === "select") {
+          e.preventDefault();
+          const currImg = images[pageIndex] ?? null;
+          if (currImg) {
+            const currAnns = annotationsByImageId[currImg.id] ?? [];
+            setMultiSelectedIds(
+              currAnns.filter((a) => a.kind !== "erase_mask").map((a) => a.id)
+            );
+          }
+          return;
+        }
+
         // Single-key shortcuts (only when no Ctrl/Cmd/Alt modifier)
         if (!mod && !e.altKey && !pendingText) {
           const toolShortcutMap: Record<string, AnnotationTool> = {
+            q: "select",
             v: "pan",
             h: "pan",
             l: "laser",
@@ -656,6 +716,7 @@ export function PdfAnnotateModal({
     equationModal,
     images,
     isFullscreen,
+    multiSelectedIds,
     objectEraseTargetId,
     onChangeAnnotations,
     onClose,
@@ -670,6 +731,7 @@ export function PdfAnnotateModal({
     selectedTableId,
     selectedTextId,
     showAllSymbols,
+    tool,
   ]);
 
   // Ctrl/Cmd + mouse wheel zoom (non-passive so browser page zoom is prevented)
@@ -1193,6 +1255,9 @@ export function PdfAnnotateModal({
     setSelectedSymbolId(null);
     setSelectedTableId(null);
     setSelectedObject3DId(null);
+    setMultiSelectedIds([]);
+    setSelectionDragBox(null);
+    setSelectionLassoPts([]);
     setRotatingObject3DId(null);
     setEditingTableId(null);
     setObjectEraseTargetId(null);
@@ -2000,6 +2065,9 @@ export function PdfAnnotateModal({
       [currentImage.id]: [...(prev[currentImage.id] ?? []), selectedObject3DAnn],
     }));
     setSelectedObject3DId(null);
+    setMultiSelectedIds([]);
+    setSelectionDragBox(null);
+    setSelectionLassoPts([]);
     setRotatingObject3DId(null);
     setObjectEraseTargetId(null);
   };
@@ -2168,6 +2236,9 @@ export function PdfAnnotateModal({
     }));
     setSelectedTableId(null);
     setSelectedObject3DId(null);
+    setMultiSelectedIds([]);
+    setSelectionDragBox(null);
+    setSelectionLassoPts([]);
     setRotatingObject3DId(null);
     setEditingTableId(null);
     setObjectEraseTargetId(null);
@@ -2636,6 +2707,13 @@ export function PdfAnnotateModal({
       setSelectedObject3DId(null);
       setRotatingObject3DId(null);
     }
+    if (nextTool !== "select") {
+      setMultiSelectedIds([]);
+      setSelectionDragBox(null);
+      setSelectionLassoPts([]);
+      marqueeStartRef.current = null;
+      lassoPtsRef.current = [];
+    }
     setTool(nextTool);
     if (nextTool === "highlighter" && !hasHighlightedOnceRef.current) {
       hasHighlightedOnceRef.current = true;
@@ -2777,6 +2855,178 @@ export function PdfAnnotateModal({
     );
   };
 
+  const selectedGroupAnns = useMemo<PageAnnotation[]>(() => {
+    if (multiSelectedIds.length === 0) return [];
+    const idSet = new Set(multiSelectedIds);
+    return currentAnnotations.filter((a) => idSet.has(a.id));
+  }, [currentAnnotations, multiSelectedIds]);
+
+  const selectedGroupBox = useMemo<NormalizedBox | null>(() => {
+    if (selectedGroupAnns.length === 0 || !layout) return null;
+    return getCombinedAnnotationsBox(
+      selectedGroupAnns,
+      layout.fit.pageWidth,
+      layout.fit.pageHeight
+    );
+  }, [layout, selectedGroupAnns]);
+
+  const handleDuplicateGroup = () => {
+    if (!currentImage || selectedGroupAnns.length === 0) return;
+    const newIds: string[] = [];
+    const dups: PageAnnotation[] = selectedGroupAnns.map((ann) => {
+      const id = createId(ann.kind);
+      newIds.push(id);
+      if (ann.kind === "pen" || ann.kind === "highlighter") {
+        return {
+          ...ann,
+          id,
+          points: ann.points.map((p) => ({ x: p.x + 0.03, y: p.y + 0.03 })),
+        };
+      }
+      if (
+        ann.kind === "rect" ||
+        ann.kind === "ellipse" ||
+        ann.kind === "line" ||
+        ann.kind === "arrow"
+      ) {
+        return {
+          ...ann,
+          id,
+          start: { x: ann.start.x + 0.03, y: ann.start.y + 0.03 },
+          end: { x: ann.end.x + 0.03, y: ann.end.y + 0.03 },
+        };
+      }
+      if (ann.kind === "text" || ann.kind === "symbol") {
+        return {
+          ...ann,
+          id,
+          position: { x: ann.position.x + 0.03, y: ann.position.y + 0.03 },
+        };
+      }
+      if (ann.kind === "image" || ann.kind === "table" || ann.kind === "object3d") {
+        return {
+          ...ann,
+          id,
+          position: { x: ann.position.x + 0.03, y: ann.position.y + 0.03 },
+        };
+      }
+      return ann;
+    });
+    onChangeAnnotations(currentImage.id, [...currentAnnotations, ...dups]);
+    setRedoStacks((prev) => ({ ...prev, [currentImage.id]: [] }));
+    setMultiSelectedIds(newIds);
+  };
+
+  const handleDeleteGroup = () => {
+    if (!currentImage || multiSelectedIds.length === 0) return;
+    const idSet = new Set(multiSelectedIds);
+    const removed = currentAnnotations.filter((a) => idSet.has(a.id));
+    if (removed.length > 0) {
+      onChangeAnnotations(
+        currentImage.id,
+        currentAnnotations.filter((a) => !idSet.has(a.id))
+      );
+      setRedoStacks((prev) => ({
+        ...prev,
+        [currentImage.id]: [...(prev[currentImage.id] ?? []), ...removed],
+      }));
+    }
+    setMultiSelectedIds([]);
+  };
+
+  const handleGroupDragStart = (
+    e: ReactPointerEvent<HTMLElement>,
+    mode: "move" | "resize",
+    handle?: "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w"
+  ) => {
+    if (!selectedGroupBox || !layout || selectedGroupAnns.length === 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    groupDragRef.current = {
+      mode,
+      handle,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origBox: { ...selectedGroupBox },
+      origAnns: currentAnnotations,
+      selectedSet: new Set(multiSelectedIds),
+      pageDisplayW: Math.max(1, layout.displayW),
+      pageDisplayH: Math.max(1, layout.displayH),
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleGroupDragMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = groupDragRef.current;
+    if (!drag || !currentImage) return;
+    e.stopPropagation();
+    const dx = (e.clientX - drag.startClientX) / drag.pageDisplayW;
+    const dy = (e.clientY - drag.startClientY) / drag.pageDisplayH;
+
+    let nextBox: NormalizedBox;
+    if (drag.mode === "move") {
+      nextBox = {
+        x: drag.origBox.x + dx,
+        y: drag.origBox.y + dy,
+        w: drag.origBox.w,
+        h: drag.origBox.h,
+      };
+    } else {
+      const handle = drag.handle ?? "se";
+      const MIN = 0.025;
+      let { x, y, w, h } = drag.origBox;
+      if (handle.includes("e")) w = Math.max(MIN, drag.origBox.w + dx);
+      if (handle.includes("w")) {
+        const right = drag.origBox.x + drag.origBox.w;
+        x = Math.min(right - MIN, drag.origBox.x + dx);
+        w = right - x;
+      }
+      if (handle.includes("s")) h = Math.max(MIN, drag.origBox.h + dy);
+      if (handle.includes("n")) {
+        const bottom = drag.origBox.y + drag.origBox.h;
+        y = Math.min(bottom - MIN, drag.origBox.y + dy);
+        h = bottom - y;
+      }
+      nextBox = { x, y, w, h };
+    }
+
+    const updated = drag.origAnns.map((ann) =>
+      drag.selectedSet.has(ann.id)
+        ? transformAnnotationFromGroup(ann, drag.origBox, nextBox)
+        : ann
+    );
+    onChangeAnnotations(currentImage.id, updated);
+  };
+
+  const handleGroupDragEnd = (e: ReactPointerEvent<HTMLElement>) => {
+    const drag = groupDragRef.current;
+    if (!drag || !currentImage || !layout) return;
+    e.stopPropagation();
+    groupDragRef.current = null;
+
+    if (drag.mode === "move") {
+      const groupAnnsNow = currentAnnotations.filter((a) =>
+        drag.selectedSet.has(a.id)
+      );
+      const nowBox = getCombinedAnnotationsBox(
+        groupAnnsNow,
+        layout.fit.pageWidth,
+        layout.fit.pageHeight
+      );
+      if (nowBox && isBoxOutsidePage(nowBox.x, nowBox.y, nowBox.w, nowBox.h)) {
+        onChangeAnnotations(
+          currentImage.id,
+          currentAnnotations.filter((a) => !drag.selectedSet.has(a.id))
+        );
+        setRedoStacks((prev) => ({
+          ...prev,
+          [currentImage.id]: [...(prev[currentImage.id] ?? []), ...groupAnnsNow],
+        }));
+        setMultiSelectedIds([]);
+      }
+    }
+  };
+
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!currentImage || !layout) return;
     // Allow Hand tool, Space+drag, or middle-mouse drag to bubble to stage panning
@@ -2784,6 +3034,19 @@ export function PdfAnnotateModal({
     if (e.button !== 0 && e.pointerType === "mouse") return;
 
     const pt = getNormalizedPoint(e);
+
+    if (tool === "select") {
+      isDrawingRef.current = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (selectMode === "box") {
+        marqueeStartRef.current = pt;
+        setSelectionDragBox({ x: pt.x, y: pt.y, w: 0, h: 0 });
+      } else {
+        lassoPtsRef.current = [pt];
+        setSelectionLassoPts([pt]);
+      }
+      return;
+    }
 
     if (tool === "laser") {
       isDrawingRef.current = true;
@@ -3014,6 +3277,26 @@ export function PdfAnnotateModal({
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pt = getNormalizedPoint(e);
 
+    if (tool === "select" && isDrawingRef.current) {
+      if (selectMode === "box" && marqueeStartRef.current) {
+        const start = marqueeStartRef.current;
+        setSelectionDragBox({
+          x: Math.min(start.x, pt.x),
+          y: Math.min(start.y, pt.y),
+          w: Math.abs(pt.x - start.x),
+          h: Math.abs(pt.y - start.y),
+        });
+      } else if (selectMode === "lasso") {
+        const pts = lassoPtsRef.current;
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 0.004) {
+          pts.push(pt);
+          setSelectionLassoPts([...pts]);
+        }
+      }
+      return;
+    }
+
     if (tool === "laser") {
       laserCursorRef.current = pt;
       if (isDrawingRef.current && activeLaserStrokeRef.current) {
@@ -3103,6 +3386,70 @@ export function PdfAnnotateModal({
   const handlePointerUp = () => {
     if (!isDrawingRef.current) return;
     isDrawingRef.current = false;
+    if (tool === "select") {
+      const pageW = layout?.fit.pageWidth ?? 595.28;
+      const pageH = layout?.fit.pageHeight ?? 841.89;
+      if (selectMode === "box" && marqueeStartRef.current) {
+        const start = marqueeStartRef.current;
+        const endBox = selectionDragBox;
+        marqueeStartRef.current = null;
+        setSelectionDragBox(null);
+
+        // Small drag treated as a direct click on ANY item under the pointer
+        if (!endBox || (endBox.w < 0.01 && endBox.h < 0.01)) {
+          for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+            const ann = currentAnnotations[i];
+            if (
+              ann.kind !== "erase_mask" &&
+              hitTestAnnotation(ann, start, 0.018, pageW, pageH)
+            ) {
+              setMultiSelectedIds([ann.id]);
+              return;
+            }
+          }
+          setMultiSelectedIds([]);
+          return;
+        }
+
+        const matched = currentAnnotations
+          .filter((ann) => {
+            if (ann.kind === "erase_mask") return false;
+            const b = getCombinedAnnotationsBox([ann], pageW, pageH);
+            return b ? boxesIntersect(b, endBox) : false;
+          })
+          .map((a) => a.id);
+        setMultiSelectedIds(matched);
+      } else if (selectMode === "lasso") {
+        const pts = lassoPtsRef.current;
+        lassoPtsRef.current = [];
+        setSelectionLassoPts([]);
+
+        // Tiny lasso treated as a direct click on ANY item
+        if (pts.length < 4) {
+          const clickPt = pts[0];
+          if (clickPt) {
+            for (let i = currentAnnotations.length - 1; i >= 0; i--) {
+              const ann = currentAnnotations[i];
+              if (
+                ann.kind !== "erase_mask" &&
+                hitTestAnnotation(ann, clickPt, 0.018, pageW, pageH)
+              ) {
+                setMultiSelectedIds([ann.id]);
+                return;
+              }
+            }
+          }
+          setMultiSelectedIds([]);
+          return;
+        }
+
+        const matched = currentAnnotations
+          .filter((ann) => annotationMatchesLasso(ann, pts, pageW, pageH))
+          .map((a) => a.id);
+        setMultiSelectedIds(matched);
+      }
+      return;
+    }
     if (tool === "laser") {
       if (activeLaserStrokeRef.current) {
         laserStrokesRef.current.push(activeLaserStrokeRef.current);
@@ -3450,6 +3797,7 @@ export function PdfAnnotateModal({
       >
         {(
           [
+            { id: "select", label: "Select", shortcut: "Q", Icon: MousePointer2 },
             { id: "pan", label: "Move", shortcut: "V", Icon: Hand },
             { id: "laser", label: "Laser", shortcut: "L", Icon: Radio },
             { id: "pen", label: "Pen", shortcut: "P", Icon: PenTool },
@@ -3486,8 +3834,71 @@ export function PdfAnnotateModal({
         ))}
       </div>
 
+      {/* Select tool mode toggle (Box / Freeform Lasso) */}
+      {tool === "select" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="flex rounded-lg border border-zinc-200 bg-white p-0.5"
+            role="group"
+            aria-label="Selection shape mode"
+          >
+            <button
+              type="button"
+              aria-pressed={selectMode === "box"}
+              onClick={() => setSelectMode("box")}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+                selectMode === "box"
+                  ? "bg-emerald-700 text-white"
+                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+              )}
+            >
+              <SquareDashed className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Box</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={selectMode === "lasso"}
+              onClick={() => setSelectMode("lasso")}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors",
+                selectMode === "lasso"
+                  ? "bg-emerald-700 text-white"
+                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+              )}
+            >
+              <Lasso className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Freeform</span>
+            </button>
+          </div>
+
+          {currentAnnotations.some((a) => a.kind !== "erase_mask") && (
+            <button
+              type="button"
+              onClick={() =>
+                setMultiSelectedIds(
+                  currentAnnotations
+                    .filter((a) => a.kind !== "erase_mask")
+                    .map((a) => a.id)
+                )
+              }
+              title="Select all items on this page (Ctrl+A)"
+              className="inline-flex h-7 items-center rounded-lg border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+            >
+              Select all
+            </button>
+          )}
+          {multiSelectedIds.length > 0 && (
+            <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-medium tabular-nums text-emerald-800">
+              {multiSelectedIds.length} selected
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Color palette + custom picker */}
-      {tool !== "eraser" &&
+      {tool !== "select" &&
+        tool !== "eraser" &&
         tool !== "pan" &&
         tool !== "image" &&
         tool !== "table" &&
@@ -3544,7 +3955,8 @@ export function PdfAnnotateModal({
       )}
 
       {/* Size slider */}
-      {tool !== "eraser" &&
+      {tool !== "select" &&
+        tool !== "eraser" &&
         tool !== "pan" &&
         tool !== "image" &&
         tool !== "table" &&
@@ -4989,6 +5401,8 @@ export function PdfAnnotateModal({
                     ? "cursor-none"
                     : tool === "laser" || tool === "eraser"
                     ? "cursor-none"
+                    : tool === "select"
+                    ? "cursor-default"
                     : tool === "text"
                     ? "cursor-text"
                     : tool === "image"
@@ -5052,6 +5466,177 @@ export function PdfAnnotateModal({
               e.target.value = "";
             }}
           />
+
+          {/* Live Box/Square marquee drag preview */}
+          {tool === "select" && selectionDragBox && (
+            <div
+              aria-hidden="true"
+              style={{
+                left: `${selectionDragBox.x * 100}%`,
+                top: `${selectionDragBox.y * 100}%`,
+                width: `${selectionDragBox.w * 100}%`,
+                height: `${selectionDragBox.h * 100}%`,
+              }}
+              className="pointer-events-none absolute z-[19] rounded-xs border-[1.5px] border-dashed border-emerald-600 bg-emerald-500/10"
+            />
+          )}
+
+          {/* Live Free-form Lasso drag preview */}
+          {tool === "select" && selectionLassoPts.length > 1 && (
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="pointer-events-none absolute inset-0 z-[19] h-full w-full overflow-visible"
+            >
+              <polygon
+                points={selectionLassoPts
+                  .map((p) => `${p.x * 100},${p.y * 100}`)
+                  .join(" ")}
+                fill="rgba(16, 185, 129, 0.12)"
+                stroke="#059669"
+                strokeWidth="0.45"
+                strokeDasharray="1.5 1"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+
+          {/* Unified 8-handle group/single Selection Frame for the universal Select tool */}
+          {tool === "select" && selectedGroupBox && selectedGroupAnns.length > 0 && (() => {
+            const isOutside = isBoxOutsidePage(
+              selectedGroupBox.x,
+              selectedGroupBox.y,
+              selectedGroupBox.w,
+              selectedGroupBox.h
+            );
+            const nearTop = selectedGroupBox.y < 0.08;
+            const nearRight = selectedGroupBox.x > 0.62;
+            const singleAnn =
+              selectedGroupAnns.length === 1 ? selectedGroupAnns[0] : null;
+            return (
+              <div
+                style={{
+                  left: `${selectedGroupBox.x * 100}%`,
+                  top: `${selectedGroupBox.y * 100}%`,
+                  width: `${selectedGroupBox.w * 100}%`,
+                  height: `${selectedGroupBox.h * 100}%`,
+                }}
+                onPointerDown={(e) => handleGroupDragStart(e, "move")}
+                onPointerMove={handleGroupDragMove}
+                onPointerUp={handleGroupDragEnd}
+                onPointerCancel={handleGroupDragEnd}
+                className={cn(
+                  "absolute z-[20] cursor-move select-none border-[1.5px] border-dashed touch-none transition-colors",
+                  isOutside
+                    ? "border-rose-500 bg-rose-500/10"
+                    : "border-emerald-600 bg-emerald-500/[0.04]"
+                )}
+                title="Drag to move · Drag corners/edges to resize freely · Drag outside page to delete"
+              >
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={cn(
+                    "absolute z-30 flex items-center gap-0.5 rounded-lg border border-zinc-200/90 bg-white/95 p-0.5 shadow-md backdrop-blur-xs",
+                    nearTop ? "top-full mt-2" : "bottom-full mb-2",
+                    nearRight ? "right-0" : "left-0"
+                  )}
+                >
+                  <span className="px-1.5 text-[10px] font-medium tabular-nums text-zinc-500">
+                    {singleAnn
+                      ? singleAnn.kind === "object3d"
+                        ? "3D"
+                        : singleAnn.kind
+                      : `${selectedGroupAnns.length} items`}
+                  </span>
+                  {singleAnn &&
+                    (singleAnn.kind === "text" ||
+                      singleAnn.kind === "table" ||
+                      singleAnn.kind === "object3d" ||
+                      (singleAnn.kind === "image" && Boolean(singleAnn.latex))) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMultiSelectedIds([]);
+                          if (singleAnn.kind === "text") {
+                            setTool("text");
+                            setSelectedTextId(singleAnn.id);
+                            syncToolbarFromText(singleAnn);
+                            setPendingText({
+                              position: singleAnn.position,
+                              value: singleAnn.text,
+                              editingId: singleAnn.id,
+                            });
+                          } else if (singleAnn.kind === "table") {
+                            setTool("table");
+                            setSelectedTableId(singleAnn.id);
+                            setEditingTableId(singleAnn.id);
+                          } else if (singleAnn.kind === "object3d") {
+                            setTool("object3d");
+                            setSelectedObject3DId(singleAnn.id);
+                            setRotatingObject3DId(singleAnn.id);
+                          } else if (singleAnn.kind === "image" && singleAnn.latex) {
+                            setTool("image");
+                            setSelectedImageId(singleAnn.id);
+                            handleOpenEquationModal(singleAnn);
+                          }
+                        }}
+                        title="Edit selected item"
+                        className="inline-flex h-6 items-center gap-1 rounded-md bg-emerald-50 px-1.5 text-[10px] font-medium text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateGroup}
+                    title="Duplicate selection"
+                    aria-label="Duplicate selected items"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteGroup}
+                    title="Delete selection (Delete)"
+                    aria-label="Delete selected items"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {(
+                  [
+                    { handle: "nw", cls: "-left-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "n", cls: "left-1/2 -top-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "ne", cls: "-right-1.5 -top-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "e", cls: "-right-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                    { handle: "se", cls: "-right-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nwse-resize" },
+                    { handle: "s", cls: "left-1/2 -bottom-1.5 h-2.5 w-5 -translate-x-1/2 rounded-full cursor-ns-resize" },
+                    { handle: "sw", cls: "-left-1.5 -bottom-1.5 h-3 w-3 rounded-full cursor-nesw-resize" },
+                    { handle: "w", cls: "-left-1.5 top-1/2 h-5 w-2.5 -translate-y-1/2 rounded-full cursor-ew-resize" },
+                  ] as const
+                ).map(({ handle, cls }) => (
+                  <button
+                    key={handle}
+                    type="button"
+                    aria-label={`Resize selection from ${handle} handle`}
+                    onPointerDown={(e) => handleGroupDragStart(e, "resize", handle)}
+                    onPointerMove={handleGroupDragMove}
+                    onPointerUp={handleGroupDragEnd}
+                    onPointerCancel={handleGroupDragEnd}
+                    className={cn(
+                      "absolute border-2 border-emerald-700 bg-white shadow-xs transition-transform hover:scale-115",
+                      cls
+                    )}
+                  />
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Interactive object-erase floating banner when erasing a portion of a selected image/shape/symbol */}
           {objectEraseTargetId && (
@@ -6143,6 +6728,10 @@ export function PdfAnnotateModal({
         <span className="hidden md:inline">
           {isPanMode
             ? "Drag anywhere to move around the page · Release Space or pick a tool to draw"
+            : tool === "select"
+            ? selectMode === "lasso"
+              ? "Freeform select · Click any item or draw a loop around items to move & resize them together"
+              : "Box select · Click any item or drag a square around items to move & resize them together · Ctrl+A selects all"
             : tool === "laser"
             ? "Laser pointer · Drawings glow and fade away automatically after ~2 seconds (never saved to PDF)"
             : tool === "text"
